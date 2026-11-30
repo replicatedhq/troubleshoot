@@ -3,8 +3,10 @@ package collect
 import (
 	"context"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"path/filepath"
 	"testing"
 
 	"github.com/replicatedhq/troubleshoot/internal/testutils"
@@ -82,7 +84,7 @@ func TestCollectPostgres_createConnectConfigPlainText(t *testing.T) {
 				},
 			}
 
-			connCfg, err := c.createConnectConfig()
+			connCfg, err := c.createConnectConfig("")
 			assert.Equal(t, tt.hasError, err != nil)
 			if err == nil {
 				require.NotNil(t, connCfg)
@@ -112,15 +114,17 @@ func TestCollectPostgres_createConnectConfigTLS(t *testing.T) {
 		},
 	}
 
-	connCfg, err := c.createConnectConfig()
-	assert.NoError(t, err)
-	assert.NotNil(t, connCfg)
+	tlsDir := t.TempDir()
+	connCfg, err := c.createConnectConfig(tlsDir)
+	require.NoError(t, err)
+	require.NotNil(t, connCfg)
+	require.NotNil(t, connCfg.TLSConfig)
 	assert.Equal(t, connCfg.Host, "my-pghost")
 
-	// Check client cert
-	require.Len(t, connCfg.TLSConfig.Certificates, 1)
-	require.Len(t, connCfg.TLSConfig.Certificates[0].Certificate, 1)
-	cert := connCfg.TLSConfig.Certificates[0]
+	// The credentials must still be readable when pgx reloads them at handshake time.
+	cert, err := tls.LoadX509KeyPair(filepath.Join(tlsDir, "client.crt"), filepath.Join(tlsDir, "client.key"))
+	require.NoError(t, err)
+	require.Len(t, cert.Certificate, 1)
 	clientCert, err := x509.ParseCertificate(cert.Certificate[0])
 	require.NoError(t, err)
 	assert.Equal(t, "CN=client,L=Didcot,ST=Oxfordshire,C=UK", clientCert.Subject.String())
