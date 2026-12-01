@@ -74,7 +74,7 @@ spec:
     defines information to be collected.
 
     For information on creating a Collector manifest, view the documentation
-    at https://help.replicated.com/docs/troubleshoot/kubernetes/collectors/defining-collectors/
+    at https://troubleshoot.sh/docs/collect/
 
     Usage:
       $ kubectl support-bundle <uri>
@@ -90,7 +90,7 @@ spec:
 
     Documentation:
       Full documentation on this plugin is available at:
-      https://help.replicated.com/docs/troubleshoot/kubernetes/support-bundle/overview/
+      https://troubleshoot.sh/docs/support-bundle/introduction/
 
       For application developers writing collectors and analyzers:
-      https://help.replicated.com/docs/troubleshoot/kubernetes/collectors/defining-collectors/
+      https://troubleshoot.sh/docs/collect/
