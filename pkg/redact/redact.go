@@ -204,7 +204,7 @@ func redactMatchesPath(path string, redact *troubleshootv1beta2.Redact) (bool, e
 		return true, nil
 	}
 
-	globs := []glob.Glob{}
+	globs := []*glob.Pattern{}
 
 	if redact.FileSelector.File != "" {
 		newGlob, err := glob.Compile(redact.FileSelector.File, '/')
