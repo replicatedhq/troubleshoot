@@ -76,7 +76,7 @@ func (c *v1beta3Converter) convert() (string, error) {
 
 	// Get metadata name
 	metadataName := "converted-from-v1beta2"
-	if metadata, ok := c.spec["metadata"].(map[interface{}]interface{}); ok {
+	if metadata, ok := c.spec["metadata"].(map[string]interface{}); ok {
 		if name, ok := metadata["name"].(string); ok {
 			metadataName = name
 		}
@@ -84,7 +84,7 @@ func (c *v1beta3Converter) convert() (string, error) {
 
 	// Process spec
 	var analyzers []interface{}
-	if spec, ok := c.spec["spec"].(map[interface{}]interface{}); ok {
+	if spec, ok := c.spec["spec"].(map[string]interface{}); ok {
 		if analyzersList, ok := spec["analyzers"].([]interface{}); ok {
 			convertedAnalyzers, err := c.convertAnalyzers(analyzersList)
 			if err != nil {
@@ -191,7 +191,7 @@ func (c *v1beta3Converter) convertAnalyzers(analyzers []interface{}) ([]interfac
 	var result []interface{}
 
 	for _, analyzer := range analyzers {
-		if analyzerMap, ok := analyzer.(map[interface{}]interface{}); ok {
+		if analyzerMap, ok := analyzer.(map[string]interface{}); ok {
 			converted, err := c.convertAnalyzer(analyzerMap)
 			if err != nil {
 				return nil, err
@@ -205,7 +205,7 @@ func (c *v1beta3Converter) convertAnalyzers(analyzers []interface{}) ([]interfac
 	return result, nil
 }
 
-func (c *v1beta3Converter) convertAnalyzer(analyzer map[interface{}]interface{}) (interface{}, error) {
+func (c *v1beta3Converter) convertAnalyzer(analyzer map[string]interface{}) (interface{}, error) {
 	// Convert analyzer based on type
 	if _, exists := analyzer["clusterVersion"]; exists {
 		return c.convertClusterVersion(analyzer)
@@ -235,12 +235,12 @@ func (c *v1beta3Converter) convertAnalyzer(analyzer map[interface{}]interface{})
 	return c.wrapWithWarning(analyzer, "Unknown analyzer type - manual review required")
 }
 
-func (c *v1beta3Converter) convertClusterVersion(analyzer map[interface{}]interface{}) (interface{}, error) {
+func (c *v1beta3Converter) convertClusterVersion(analyzer map[string]interface{}) (interface{}, error) {
 	// Enable kubernetes checks
 	c.setNestedValue("kubernetes.enabled", true)
 
 	// Extract version requirements from outcomes
-	if cv, ok := analyzer["clusterVersion"].(map[interface{}]interface{}); ok {
+	if cv, ok := analyzer["clusterVersion"].(map[string]interface{}); ok {
 		if outcomes, ok := cv["outcomes"].([]interface{}); ok {
 			c.extractVersionRequirements(outcomes)
 		}
@@ -249,10 +249,10 @@ func (c *v1beta3Converter) convertClusterVersion(analyzer map[interface{}]interf
 	return c.createTemplatedAnalyzer("kubernetes", analyzer, "")
 }
 
-func (c *v1beta3Converter) convertCustomResourceDefinition(analyzer map[interface{}]interface{}) (interface{}, error) {
+func (c *v1beta3Converter) convertCustomResourceDefinition(analyzer map[string]interface{}) (interface{}, error) {
 	c.setNestedValue("ingress.enabled", true)
 
-	if crd, ok := analyzer["customResourceDefinition"].(map[interface{}]interface{}); ok {
+	if crd, ok := analyzer["customResourceDefinition"].(map[string]interface{}); ok {
 		if crdName, ok := crd["customResourceDefinitionName"].(string); ok {
 			if strings.Contains(crdName, "contour") {
 				c.setNestedValue("ingress.type", "Contour")
@@ -263,38 +263,38 @@ func (c *v1beta3Converter) convertCustomResourceDefinition(analyzer map[interfac
 	return c.createTemplatedAnalyzer("ingress", analyzer, "")
 }
 
-func (c *v1beta3Converter) convertContainerRuntime(analyzer map[interface{}]interface{}) (interface{}, error) {
+func (c *v1beta3Converter) convertContainerRuntime(analyzer map[string]interface{}) (interface{}, error) {
 	c.setNestedValue("runtime.enabled", true)
 
 	return c.createTemplatedAnalyzer("runtime", analyzer, "")
 }
 
-func (c *v1beta3Converter) convertStorageClass(analyzer map[interface{}]interface{}) (interface{}, error) {
+func (c *v1beta3Converter) convertStorageClass(analyzer map[string]interface{}) (interface{}, error) {
 	c.setNestedValue("storage.enabled", true)
 
 	// Extract storage class name
-	if sc, ok := analyzer["storageClass"].(map[interface{}]interface{}); ok {
+	if sc, ok := analyzer["storageClass"].(map[string]interface{}); ok {
 		if className, ok := sc["storageClassName"].(string); ok {
 			c.setNestedValue("storage.className", className)
 		}
 	}
 
 	// Update the analyzer to use template
-	if sc, ok := analyzer["storageClass"].(map[interface{}]interface{}); ok {
+	if sc, ok := analyzer["storageClass"].(map[string]interface{}); ok {
 		sc["storageClassName"] = "{{ .Values.storage.className }}"
 	}
 
 	return c.createTemplatedAnalyzer("storage", analyzer, "")
 }
 
-func (c *v1beta3Converter) convertDistribution(analyzer map[interface{}]interface{}) (interface{}, error) {
+func (c *v1beta3Converter) convertDistribution(analyzer map[string]interface{}) (interface{}, error) {
 	c.setNestedValue("distribution.enabled", true)
 
 	return c.createTemplatedAnalyzer("distribution", analyzer, "")
 }
 
-func (c *v1beta3Converter) convertNodeResources(analyzer map[interface{}]interface{}) (interface{}, error) {
-	if nr, ok := analyzer["nodeResources"].(map[interface{}]interface{}); ok {
+func (c *v1beta3Converter) convertNodeResources(analyzer map[string]interface{}) (interface{}, error) {
+	if nr, ok := analyzer["nodeResources"].(map[string]interface{}); ok {
 		checkName := ""
 		if name, ok := nr["checkName"].(string); ok {
 			checkName = strings.ToLower(name)
@@ -337,8 +337,8 @@ func (c *v1beta3Converter) convertNodeResources(analyzer map[interface{}]interfa
 	return c.createTemplatedAnalyzer("nodeChecks", analyzer, "")
 }
 
-func (c *v1beta3Converter) createTemplatedAnalyzer(checkType string, originalAnalyzer map[interface{}]interface{}, docString string) (interface{}, error) {
-	// Convert map[interface{}]interface{} to map[string]interface{} for proper YAML output
+func (c *v1beta3Converter) createTemplatedAnalyzer(checkType string, originalAnalyzer map[string]interface{}, docString string) (interface{}, error) {
+	// Convert map[string]interface{} to map[string]interface{} for proper YAML output
 	convertedAnalyzer := c.convertMapKeys(originalAnalyzer)
 
 	// Add placeholder docString - user should replace with their actual requirements
@@ -364,18 +364,18 @@ func (c *v1beta3Converter) createTemplatedAnalyzer(checkType string, originalAna
 	return templateStr, nil
 }
 
-func (c *v1beta3Converter) wrapWithWarning(analyzer map[interface{}]interface{}, warning string) (interface{}, error) {
+func (c *v1beta3Converter) wrapWithWarning(analyzer map[string]interface{}, warning string) (interface{}, error) {
 	convertedAnalyzer := c.convertMapKeys(analyzer)
 	convertedAnalyzer["docString"] = fmt.Sprintf("# TODO: Manual Review Required - %s", warning)
 	return convertedAnalyzer, nil
 }
 
-func (c *v1beta3Converter) convertMapKeys(m map[interface{}]interface{}) map[string]interface{} {
+func (c *v1beta3Converter) convertMapKeys(m map[string]interface{}) map[string]interface{} {
 	result := make(map[string]interface{})
 	for k, v := range m {
 		strKey := fmt.Sprintf("%v", k)
 		switch val := v.(type) {
-		case map[interface{}]interface{}:
+		case map[string]interface{}:
 			result[strKey] = c.convertMapKeys(val)
 		case []interface{}:
 			result[strKey] = c.convertSlice(val)
@@ -390,7 +390,7 @@ func (c *v1beta3Converter) convertSlice(s []interface{}) []interface{} {
 	result := make([]interface{}, len(s))
 	for i, v := range s {
 		switch val := v.(type) {
-		case map[interface{}]interface{}:
+		case map[string]interface{}:
 			result[i] = c.convertMapKeys(val)
 		case []interface{}:
 			result[i] = c.convertSlice(val)
@@ -404,15 +404,15 @@ func (c *v1beta3Converter) convertSlice(s []interface{}) []interface{} {
 // Helper methods for extracting requirements from outcomes
 func (c *v1beta3Converter) extractVersionRequirements(outcomes []interface{}) {
 	for _, outcome := range outcomes {
-		if outcomeMap, ok := outcome.(map[interface{}]interface{}); ok {
-			if fail, ok := outcomeMap["fail"].(map[interface{}]interface{}); ok {
+		if outcomeMap, ok := outcome.(map[string]interface{}); ok {
+			if fail, ok := outcomeMap["fail"].(map[string]interface{}); ok {
 				if when, ok := fail["when"].(string); ok {
 					if version := c.extractVersionFromWhen(when); version != "" {
 						c.setNestedValue("kubernetes.minVersion", version)
 					}
 				}
 			}
-			if warn, ok := outcomeMap["warn"].(map[interface{}]interface{}); ok {
+			if warn, ok := outcomeMap["warn"].(map[string]interface{}); ok {
 				if when, ok := warn["when"].(string); ok {
 					if version := c.extractVersionFromWhen(when); version != "" {
 						c.setNestedValue("kubernetes.recommendedVersion", version)
@@ -434,18 +434,18 @@ func (c *v1beta3Converter) extractVersionFromWhen(when string) string {
 	return ""
 }
 
-func (c *v1beta3Converter) extractNodeCountRequirements(nr map[interface{}]interface{}) {
+func (c *v1beta3Converter) extractNodeCountRequirements(nr map[string]interface{}) {
 	if outcomes, ok := nr["outcomes"].([]interface{}); ok {
 		for _, outcome := range outcomes {
-			if outcomeMap, ok := outcome.(map[interface{}]interface{}); ok {
-				if fail, ok := outcomeMap["fail"].(map[interface{}]interface{}); ok {
+			if outcomeMap, ok := outcome.(map[string]interface{}); ok {
+				if fail, ok := outcomeMap["fail"].(map[string]interface{}); ok {
 					if when, ok := fail["when"].(string); ok {
 						if count := c.extractNumberFromWhen(when, "count()"); count > 0 {
 							c.setNestedValue("cluster.minNodes", count)
 						}
 					}
 				}
-				if warn, ok := outcomeMap["warn"].(map[interface{}]interface{}); ok {
+				if warn, ok := outcomeMap["warn"].(map[string]interface{}); ok {
 					if when, ok := warn["when"].(string); ok {
 						if count := c.extractNumberFromWhen(when, "count()"); count > 0 {
 							c.setNestedValue("cluster.recommendedNodes", count)
@@ -457,11 +457,11 @@ func (c *v1beta3Converter) extractNodeCountRequirements(nr map[interface{}]inter
 	}
 }
 
-func (c *v1beta3Converter) extractCPURequirements(nr map[interface{}]interface{}) {
+func (c *v1beta3Converter) extractCPURequirements(nr map[string]interface{}) {
 	if outcomes, ok := nr["outcomes"].([]interface{}); ok {
 		for _, outcome := range outcomes {
-			if outcomeMap, ok := outcome.(map[interface{}]interface{}); ok {
-				if fail, ok := outcomeMap["fail"].(map[interface{}]interface{}); ok {
+			if outcomeMap, ok := outcome.(map[string]interface{}); ok {
+				if fail, ok := outcomeMap["fail"].(map[string]interface{}); ok {
 					if when, ok := fail["when"].(string); ok {
 						if cpu := c.extractNumberFromWhen(when, "sum(cpuCapacity)"); cpu > 0 {
 							c.setNestedValue("cluster.minCPU", cpu)
@@ -473,18 +473,18 @@ func (c *v1beta3Converter) extractCPURequirements(nr map[interface{}]interface{}
 	}
 }
 
-func (c *v1beta3Converter) extractMemoryRequirements(nr map[interface{}]interface{}) {
+func (c *v1beta3Converter) extractMemoryRequirements(nr map[string]interface{}) {
 	if outcomes, ok := nr["outcomes"].([]interface{}); ok {
 		for _, outcome := range outcomes {
-			if outcomeMap, ok := outcome.(map[interface{}]interface{}); ok {
-				if fail, ok := outcomeMap["fail"].(map[interface{}]interface{}); ok {
+			if outcomeMap, ok := outcome.(map[string]interface{}); ok {
+				if fail, ok := outcomeMap["fail"].(map[string]interface{}); ok {
 					if when, ok := fail["when"].(string); ok {
 						if memory := c.extractMemoryFromWhen(when); memory > 0 {
 							c.setNestedValue("node.minMemoryGi", memory)
 						}
 					}
 				}
-				if warn, ok := outcomeMap["warn"].(map[interface{}]interface{}); ok {
+				if warn, ok := outcomeMap["warn"].(map[string]interface{}); ok {
 					if when, ok := warn["when"].(string); ok {
 						if memory := c.extractMemoryFromWhen(when); memory > 0 {
 							c.setNestedValue("node.recommendedMemoryGi", memory)
@@ -496,18 +496,18 @@ func (c *v1beta3Converter) extractMemoryRequirements(nr map[interface{}]interfac
 	}
 }
 
-func (c *v1beta3Converter) extractEphemeralRequirements(nr map[interface{}]interface{}) {
+func (c *v1beta3Converter) extractEphemeralRequirements(nr map[string]interface{}) {
 	if outcomes, ok := nr["outcomes"].([]interface{}); ok {
 		for _, outcome := range outcomes {
-			if outcomeMap, ok := outcome.(map[interface{}]interface{}); ok {
-				if fail, ok := outcomeMap["fail"].(map[interface{}]interface{}); ok {
+			if outcomeMap, ok := outcome.(map[string]interface{}); ok {
+				if fail, ok := outcomeMap["fail"].(map[string]interface{}); ok {
 					if when, ok := fail["when"].(string); ok {
 						if storage := c.extractStorageFromWhen(when); storage > 0 {
 							c.setNestedValue("node.minEphemeralGi", storage)
 						}
 					}
 				}
-				if warn, ok := outcomeMap["warn"].(map[interface{}]interface{}); ok {
+				if warn, ok := outcomeMap["warn"].(map[string]interface{}); ok {
 					if when, ok := warn["when"].(string); ok {
 						if storage := c.extractStorageFromWhen(when); storage > 0 {
 							c.setNestedValue("node.recommendedEphemeralGi", storage)
@@ -566,21 +566,21 @@ func (c *v1beta3Converter) extractStorageFromWhen(when string) int {
 	return 0
 }
 
-func (c *v1beta3Converter) templatizeMemoryOutcomes(analyzer map[interface{}]interface{}) {
+func (c *v1beta3Converter) templatizeMemoryOutcomes(analyzer map[string]interface{}) {
 	c.templatizeNodeResourceOutcomes(analyzer, "memoryCapacity", "node.minMemoryGi", "node.recommendedMemoryGi")
 }
 
-func (c *v1beta3Converter) templatizeEphemeralOutcomes(analyzer map[interface{}]interface{}) {
+func (c *v1beta3Converter) templatizeEphemeralOutcomes(analyzer map[string]interface{}) {
 	c.templatizeNodeResourceOutcomes(analyzer, "ephemeralStorageCapacity", "node.minEphemeralGi", "node.recommendedEphemeralGi")
 }
 
-func (c *v1beta3Converter) templatizeNodeResourceOutcomes(analyzer map[interface{}]interface{}, capacity, minKey, recKey string) {
-	if nr, ok := analyzer["nodeResources"].(map[interface{}]interface{}); ok {
+func (c *v1beta3Converter) templatizeNodeResourceOutcomes(analyzer map[string]interface{}, capacity, minKey, recKey string) {
+	if nr, ok := analyzer["nodeResources"].(map[string]interface{}); ok {
 		if outcomes, ok := nr["outcomes"].([]interface{}); ok {
 			for _, outcome := range outcomes {
-				if outcomeMap, ok := outcome.(map[interface{}]interface{}); ok {
+				if outcomeMap, ok := outcome.(map[string]interface{}); ok {
 					// Update fail condition
-					if fail, ok := outcomeMap["fail"].(map[interface{}]interface{}); ok {
+					if fail, ok := outcomeMap["fail"].(map[string]interface{}); ok {
 						if when, ok := fail["when"].(string); ok && strings.Contains(when, capacity) {
 							fail["when"] = fmt.Sprintf("min(%s) < {{ .Values.%s }}Gi", capacity, minKey)
 						}
@@ -590,7 +590,7 @@ func (c *v1beta3Converter) templatizeNodeResourceOutcomes(analyzer map[interface
 						}
 					}
 					// Update warn condition
-					if warn, ok := outcomeMap["warn"].(map[interface{}]interface{}); ok {
+					if warn, ok := outcomeMap["warn"].(map[string]interface{}); ok {
 						if when, ok := warn["when"].(string); ok && strings.Contains(when, capacity) {
 							warn["when"] = fmt.Sprintf("min(%s) < {{ .Values.%s }}Gi", capacity, recKey)
 						}
@@ -600,7 +600,7 @@ func (c *v1beta3Converter) templatizeNodeResourceOutcomes(analyzer map[interface
 						}
 					}
 					// Update pass message
-					if pass, ok := outcomeMap["pass"].(map[interface{}]interface{}); ok {
+					if pass, ok := outcomeMap["pass"].(map[string]interface{}); ok {
 						if _, ok := pass["message"].(string); ok {
 							parts := strings.Split(recKey, ".")
 							pass["message"] = fmt.Sprintf("All nodes have at least {{ .Values.%s }} GiB of %s.", recKey, parts[len(parts)-1])

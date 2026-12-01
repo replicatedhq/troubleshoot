@@ -68,10 +68,20 @@ func (r *YamlRedactor) Redact(input io.Reader, path string) io.Reader {
 		}
 
 		var newBytes []byte
-		newBytes, err = yaml.Marshal(newYaml)
-		if err != nil {
+		var encBuf bytes.Buffer
+		encoder := yaml.NewEncoder(&encBuf)
+		// yaml.v3 defaults to 4-space indentation and indents sequences
+		// under their mapping key; indent 2 keeps the output closest to the
+		// yaml.v2 formatting this redactor has always produced.
+		encoder.SetIndent(2)
+		if err = encoder.Encode(newYaml); err != nil {
+			_ = encoder.Close()
 			return
 		}
+		if err = encoder.Close(); err != nil {
+			return
+		}
+		newBytes = encBuf.Bytes()
 
 		buf := bytes.NewBuffer(newBytes)
 		buf.WriteTo(writer)
@@ -128,6 +138,21 @@ func (r *YamlRedactor) redactYaml(in interface{}, path []string) interface{} {
 	case map[interface{}]interface{}:
 		if path[0] == "*" && len(typed) > 0 {
 			newMap := map[interface{}]interface{}{}
+			for key, child := range typed {
+				newMap[key] = r.redactYaml(child, path[1:])
+			}
+			return newMap
+		}
+
+		child, ok := typed[path[0]]
+		if ok {
+			newChild := r.redactYaml(child, path[1:])
+			typed[path[0]] = newChild
+		}
+		return typed
+	case map[string]interface{}:
+		if path[0] == "*" && len(typed) > 0 {
+			newMap := map[string]interface{}{}
 			for key, child := range typed {
 				newMap[key] = r.redactYaml(child, path[1:])
 			}
