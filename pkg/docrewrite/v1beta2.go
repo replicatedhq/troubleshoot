@@ -2,7 +2,7 @@ package docrewrite
 
 import (
 	"github.com/pkg/errors"
-	"gopkg.in/yaml.v2"
+	"gopkg.in/yaml.v3"
 )
 
 func ConvertToV1Beta2(doc []byte) ([]byte, error) {
