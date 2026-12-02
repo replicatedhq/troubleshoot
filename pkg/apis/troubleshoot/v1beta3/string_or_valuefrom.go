@@ -10,6 +10,8 @@ type StringOrValueFrom struct {
 	// ValueFrom is a reference to a value in a Secret or ConfigMap
 	// +optional
 	ValueFrom *ValueFromSource `json:"valueFrom,omitempty" yaml:"valueFrom,omitempty"`
+
+	scalar bool
 }
 
 // ValueFromSource represents the source of a value from a Secret or ConfigMap

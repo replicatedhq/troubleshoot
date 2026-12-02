@@ -51,6 +51,7 @@ type AfterCollection = v1beta2.AfterCollection
 type Analyze = v1beta2.Analyze
 type HostAnalyze = v1beta2.HostAnalyze
 type HostCollect = v1beta2.HostCollect
+type RemoteCollect = v1beta2.RemoteCollect
 
 // Collect contains all collector definitions
 type Collect struct {
