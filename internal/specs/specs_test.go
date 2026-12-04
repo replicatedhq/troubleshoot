@@ -211,7 +211,6 @@ spec:
 func TestLoadFromURI(t *testing.T) {
 	m := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`apiVersion: troubleshoot.sh/v1beta2
-apiVersion: troubleshoot.sh/v1beta2
 kind: HostCollector
 metadata:
   name: cpu
@@ -271,7 +270,6 @@ spec:
 func TestLoadAdditionalSpecFromURIs(t *testing.T) {
 	m := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`apiVersion: troubleshoot.sh/v1beta2
-apiVersion: troubleshoot.sh/v1beta2
 kind: Preflight
 metadata:
   name: preflight-2

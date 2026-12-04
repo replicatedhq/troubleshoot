@@ -1,6 +1,7 @@
 package preflight
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -122,12 +123,21 @@ func showTextResultsJSON(preflightName string, analyzeResults []*analyzerunner.A
 func showTextResultsYAML(preflightName string, analyzeResults []*analyzerunner.AnalyzeResult) (string, error) {
 	output := ShowTextResultsStructured(preflightName, analyzeResults)
 
-	b, err := yaml.Marshal(*output)
+	// yaml.v3 defaults to 4-space indentation; keep the 2-space
+	// indentation yaml.v2 used for preflight yaml output.
+	buf := bytes.Buffer{}
+	encoder := yaml.NewEncoder(&buf)
+	encoder.SetIndent(2)
+	err := encoder.Encode(*output)
+	closeErr := encoder.Close()
 	if err != nil {
 		return "", errors.Wrap(err, "failed to marshal results as yaml")
 	}
+	if closeErr != nil {
+		return "", errors.Wrap(closeErr, "failed to marshal results as yaml")
+	}
 
-	return fmt.Sprintf("%s\n", b), nil
+	return fmt.Sprintf("%s\n", buf.String()), nil
 }
 
 func outputResult(results string, analyzeResult *analyzerunner.AnalyzeResult) (string, bool) {

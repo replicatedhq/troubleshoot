@@ -49,8 +49,8 @@ PASS
 `
 
 	wantOutputContentYaml := `pass:
-- title: Compare JSON Example
-  message: The collected data matches the value.
+  - title: Compare JSON Example
+    message: The collected data matches the value.
 
 `
 
