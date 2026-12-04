@@ -7,10 +7,12 @@ import (
 	"strings"
 
 	tsloader "github.com/replicatedhq/troubleshoot/pkg/loader"
-	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/chart/loader"
-	"helm.sh/helm/v3/pkg/chartutil"
-	"helm.sh/helm/v3/pkg/engine"
+	"helm.sh/helm/v4/pkg/chart/common"
+	"helm.sh/helm/v4/pkg/chart/common/util"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
+	"helm.sh/helm/v4/pkg/chart/v2/loader"
+	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
+	"helm.sh/helm/v4/pkg/engine"
 	"sigs.k8s.io/yaml"
 )
 
@@ -24,8 +26,8 @@ func main() {
 	}
 
 	// Render chart to manifests. Equivalent to `helm template --values values.yaml`
-	renderedManifests, err := renderChartToManifests(chart, chartutil.Values{
-		"preflight": true,
+	renderedManifests, err := renderChartToManifests(chart, common.Values{
+		"preflight":              true,
 		"includeTroubleshootCRs": true,
 	})
 	if err != nil {
@@ -67,20 +69,20 @@ func main() {
 	printSpecAsYaml(tsKinds.RedactorsV1Beta2[0])
 }
 
-func renderChartToManifests(chart *chart.Chart, inputValues chartutil.Values) (string, error) {
-	options := chartutil.ReleaseOptions{
-		Name: "my-release",	// Not mandatory, but this is how helm sets the release name
+func renderChartToManifests(chart *chart.Chart, inputValues common.Values) (string, error) {
+	options := common.ReleaseOptions{
+		Name: "my-release", // Not mandatory, but this is how helm sets the release name
 	}
 
 	// Pull in imported values from dependencies to the parent chart
 	// https://helm.sh/docs/topics/charts/#importing-child-values-via-dependencies
-	if err := chartutil.ProcessDependencies(chart, chartutil.Values{}); err != nil {
+	if err := chartutil.ProcessDependencies(chart, common.Values{}); err != nil {
 		return "", fmt.Errorf("failed to process chart %q dependencies: %w", chart.Name(), err)
 	}
 
 	// Gather all values necessary to render the templates
 	// imported values, values from the chart and user provided values
-	rValues, err := chartutil.ToRenderValues(chart, inputValues, options, nil)
+	rValues, err := util.ToRenderValues(chart, inputValues, options, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to render template values: %w", err)
 	}
