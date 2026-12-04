@@ -12,7 +12,7 @@ import (
 	"github.com/replicatedhq/troubleshoot/pkg/k8sutil"
 	"github.com/replicatedhq/troubleshoot/pkg/loader"
 	"github.com/spf13/viper"
-	"helm.sh/helm/v3/pkg/strvals"
+	"helm.sh/helm/v4/pkg/strvals"
 	"k8s.io/client-go/kubernetes"
 	yaml "sigs.k8s.io/yaml"
 )
