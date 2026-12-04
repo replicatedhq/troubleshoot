@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	yamlv2 "gopkg.in/yaml.v2"
+	yamlv2 "gopkg.in/yaml.v3"
 )
 
 func TestPreflightYAMLRoundTrip(t *testing.T) {
