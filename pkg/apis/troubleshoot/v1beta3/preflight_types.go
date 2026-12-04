@@ -2,8 +2,9 @@ package v1beta3
 
 import (
 	"encoding/json"
+	"fmt"
 
-	yamlv2 "gopkg.in/yaml.v2"
+	yamlv3 "gopkg.in/yaml.v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 )
@@ -63,27 +64,44 @@ func (p *PreflightList) UnmarshalYAML(unmarshal func(any) error) error {
 }
 
 // Kubernetes metadata types only declare JSON field names. Use the same JSON
-// representation as the Kubernetes serializer when bridging to yaml.v2.
+// representation as the Kubernetes serializer when bridging to yaml.v3.
 func marshalPreflightYAML(value any) (any, error) {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
-	var document yamlv2.MapSlice
-	if err := yamlv2.Unmarshal(data, &document); err != nil {
+	var document yamlv3.Node
+	if err := yamlv3.Unmarshal(data, &document); err != nil {
 		return nil, err
 	}
-	return document, nil
+	if document.Kind != yamlv3.DocumentNode || len(document.Content) == 0 {
+		return nil, fmt.Errorf("unexpected YAML document kind %d with %d content nodes", document.Kind, len(document.Content))
+	}
+	// JSON parses into a flow-style node tree; reset styles so it re-emits as
+	// block YAML, and return the root node rather than the document node so
+	// the encoder does not wrap it in a second document.
+	root := document.Content[0]
+	clearNodeStyles(root)
+	return root, nil
 }
 
 func unmarshalPreflightYAML(unmarshal func(any) error, value any) error {
-	var document yamlv2.MapSlice
+	var document any
 	if err := unmarshal(&document); err != nil {
 		return err
 	}
-	data, err := yamlv2.Marshal(document)
+	data, err := yamlv3.Marshal(document)
 	if err != nil {
 		return err
 	}
 	return yaml.Unmarshal(data, value)
+}
+
+// clearNodeStyles resets quoting and flow styles on a node tree so it is
+// re-emitted using the default block style.
+func clearNodeStyles(node *yamlv3.Node) {
+	node.Style = 0
+	for _, child := range node.Content {
+		clearNodeStyles(child)
+	}
 }

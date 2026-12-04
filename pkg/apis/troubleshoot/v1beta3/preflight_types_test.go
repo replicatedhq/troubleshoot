@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	yamlv2 "gopkg.in/yaml.v2"
+	yamlv3 "gopkg.in/yaml.v3"
 )
 
 func TestPreflightYAMLRoundTrip(t *testing.T) {
@@ -24,8 +24,8 @@ spec:
     - time: {}
 `
 	var spec Preflight
-	require.NoError(t, yamlv2.Unmarshal([]byte(input), &spec))
-	out, err := yamlv2.Marshal(spec)
+	require.NoError(t, yamlv3.Unmarshal([]byte(input), &spec))
+	out, err := yamlv3.Marshal(spec)
 	require.NoError(t, err)
 	require.Contains(t, string(out), "apiVersion: troubleshoot.sh/v1beta3")
 	require.Contains(t, string(out), "uploadResultsTo: https://example.com/preflight")
@@ -34,6 +34,6 @@ spec:
 	require.Contains(t, string(out), "resourceVersion:")
 
 	var decoded Preflight
-	require.NoError(t, yamlv2.Unmarshal(out, &decoded))
+	require.NoError(t, yamlv3.Unmarshal(out, &decoded))
 	require.Equal(t, spec, decoded)
 }
