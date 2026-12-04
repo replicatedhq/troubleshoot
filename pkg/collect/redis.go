@@ -82,7 +82,7 @@ func (c *CollectRedis) Collect(progressChan chan<- interface{}) (CollectorResult
 	} else {
 		defer client.Close()
 
-		stringResult := client.Info("server")
+		stringResult := client.Info(c.Context, "server")
 
 		if stringResult.Err() != nil {
 			databaseConnection.Error = stringResult.Err().Error()
