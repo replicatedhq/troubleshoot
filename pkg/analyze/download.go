@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
-	getter "github.com/hashicorp/go-getter"
+	getter "github.com/hashicorp/go-getter/v2"
 	"github.com/pkg/errors"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	troubleshootscheme "github.com/replicatedhq/troubleshoot/pkg/client/troubleshootclientset/scheme"
@@ -139,10 +139,14 @@ func downloadTroubleshootBundle(bundleURL string, destDir string) error {
 	defer os.RemoveAll(tmpDir)
 
 	dst := filepath.Join(tmpDir, "support_bundle.tar.gz")
-	err = getter.GetFile(dst, bundleURL, func(c *getter.Client) error {
-		c.Pwd = pwd
-		c.Decompressors = map[string]getter.Decompressor{}
-		return nil
+	client := &getter.Client{
+		Decompressors: map[string]getter.Decompressor{},
+	}
+	_, err = client.Get(context.Background(), &getter.Request{
+		Src:     bundleURL,
+		Dst:     dst,
+		Pwd:     pwd,
+		GetMode: getter.ModeFile,
 	})
 	if err != nil {
 		return errors.Wrap(err, "failed to read support bundle file")
