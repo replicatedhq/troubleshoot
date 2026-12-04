@@ -125,17 +125,14 @@ func extractLicenseFromConfigMap(content []byte) string {
 	}
 
 	// Look for data field in ConfigMap
-	data, ok := configMap["data"].(map[interface{}]interface{})
+	data, ok := configMap["data"].(map[string]interface{})
 	if !ok {
 		return extractLicenseWithRegex(string(content))
 	}
 
 	// Check for license field in data
 	for key, value := range data {
-		keyStr, ok := key.(string)
-		if !ok {
-			continue
-		}
+		keyStr := key
 
 		// Look for license-related keys
 		if strings.ToLower(keyStr) == "license" || strings.Contains(strings.ToLower(keyStr), "license") {
