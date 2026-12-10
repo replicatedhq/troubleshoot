@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"io"
 	"io/fs"
 	"os"
@@ -165,10 +166,6 @@ func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
 	}
 	defer gzReader.Close()
 
-	destDir, err = filepath.Abs(destDir)
-	if err != nil {
-		return errors.Wrap(err, "failed to resolve extraction directory")
-	}
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return errors.Wrap(err, "failed to create extraction directory")
 	}
@@ -178,12 +175,7 @@ func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
 	}
 	defer root.Close()
 
-	type alias struct {
-		name   string
-		target string
-	}
-	var aliases []alias
-	writtenFiles := make(map[string]struct{})
+	var aliases []bundleAlias
 	tarReader := tar.NewReader(gzReader)
 	for {
 		header, err := tarReader.Next()
@@ -208,65 +200,105 @@ func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
 			if err := extractBundleFile(root, name, header.FileInfo().Mode().Perm(), tarReader); err != nil {
 				return errors.Wrapf(err, "failed to extract file %q", header.Name)
 			}
-			writtenFiles[name] = struct{}{}
 		case tar.TypeSymlink:
-			target, err := bundleAliasTarget(header.Name, header.Linkname)
+			target, err := bundleAliasTarget(name, header.Linkname)
 			if err != nil {
 				return errors.Wrapf(err, "invalid symlink target for %q", header.Name)
 			}
-			aliases = append(aliases, alias{name, target})
+			aliases = append(aliases, bundleAlias{name: name, target: target})
 		}
 	}
 
-	// Create aliases only after all regular files have been written. Bundles can
-	// list a link before its target, and that link must never be used for writes.
-	for _, link := range aliases {
-		if _, ok := writtenFiles[link.target]; !ok {
-			return errors.Errorf("symlink %q must target a regular file in the archive", link.name)
-		}
-		info, err := root.Lstat(link.target)
+	return createBundleAliases(root, aliases)
+}
+
+type bundleAlias struct {
+	name   string
+	target string
+}
+
+func createBundleAliases(root *os.Root, aliases []bundleAlias) (err error) {
+	var created []string
+	defer func() {
 		if err != nil {
-			return errors.Wrapf(err, "failed to check symlink target for %q", link.name)
+			for i := len(created) - 1; i >= 0; i-- {
+				if cleanupErr := root.Remove(created[i]); cleanupErr != nil {
+					klog.Warningf("Failed to remove symlink %q: %v", created[i], cleanupErr)
+				}
+			}
 		}
-		if !info.Mode().IsRegular() {
-			return errors.Errorf("symlink %q must target a regular file", link.name)
-		}
-	}
+	}()
+
+	// Create links only after all regular files have been written, so archive
+	// links cannot redirect file writes. Relative links can be checked by Root.
 	for _, link := range aliases {
 		if err := root.MkdirAll(filepath.Dir(link.name), 0755); err != nil {
 			return errors.Wrapf(err, "failed to create parent directory for symlink %q", link.name)
 		}
-		// Redaction uses absolute targets. The archive writer converts them
-		// back to relative targets when repacking the bundle.
-		if err := root.Symlink(filepath.Join(destDir, link.target), link.name); err != nil {
+		if err := root.Symlink(link.target, link.name); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				if existing, readErr := root.Readlink(link.name); readErr == nil && existing == link.target {
+					continue
+				}
+			}
 			return errors.Wrapf(err, "failed to create symlink %q", link.name)
 		}
+		created = append(created, link.name)
 	}
 
+	// Stat through Root after all links exist so directory aliases and chains
+	// work. A missing target within Root is a valid dangling link.
+	for _, link := range aliases {
+		info, err := root.Stat(link.name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return errors.Wrapf(err, "failed to validate symlink %q", link.name)
+		}
+		if !info.Mode().IsRegular() && !info.IsDir() {
+			return errors.Errorf("symlink %q must target a regular file or directory", link.name)
+		}
+	}
 	return nil
 }
 
 func extractBundleFile(root *os.Root, name string, mode os.FileMode, reader io.Reader) error {
-	if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
+	dir := filepath.Dir(name)
+	if err := root.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+
+	// Stage beside the destination and replace the directory entry. Opening an
+	// existing entry for writing could modify the target of a link.
+	tempName := filepath.Join(dir, ".troubleshoot-"+rand.Text())
+	file, err := root.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(file, reader)
+	defer root.Remove(tempName)
+
+	_, copyErr := io.Copy(file, reader)
 	closeErr := file.Close()
-	if err != nil {
-		return err
+	if copyErr != nil {
+		return copyErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return closeErr
+	}
+	return root.Rename(tempName, name)
 }
 
 func bundleAliasTarget(name, target string) (string, error) {
 	if target == "" || path.IsAbs(target) || filepath.VolumeName(filepath.FromSlash(target)) != "" {
 		return "", errors.New("target must be a relative archive path")
 	}
-	return filepath.Localize(path.Join(path.Dir(name), target))
+	dir := filepath.Dir(name)
+	localTarget, err := filepath.Localize(path.Join(filepath.ToSlash(dir), target))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Rel(dir, localTarget)
 }
 
 func parseAnalyzers(spec string) ([]*troubleshootv1beta2.Analyze, []*troubleshootv1beta2.HostAnalyze, error) {

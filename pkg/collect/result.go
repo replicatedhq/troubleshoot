@@ -359,6 +359,9 @@ func (r CollectorResult) ArchiveBundle(bundlePath string, outputFilename string)
 				return errors.Wrap(err, "failed to get symlink target")
 			}
 
+			if !filepath.IsAbs(linkTarget) {
+				linkTarget = filepath.Join(filepath.Dir(filename), linkTarget)
+			}
 			linkTargetInArchive, err := filepath.Rel(parentDirName, linkTarget)
 			if err != nil {
 				return errors.Wrap(err, "failed to create relative file name")

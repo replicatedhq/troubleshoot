@@ -166,7 +166,7 @@ func TestExtractTroubleshootBundleLinkBeforeTarget(t *testing.T) {
 	linkPath := filepath.Join(destDir, "bundle", "aliases", "log.txt")
 	target, err := os.Readlink(linkPath)
 	require.NoError(t, err)
-	require.Equal(t, filepath.Join(destDir, "bundle", "logs", "current.txt"), target)
+	require.Equal(t, filepath.Join("..", "logs", "current.txt"), target)
 	contents, err := os.ReadFile(linkPath)
 	require.NoError(t, err)
 	require.Equal(t, "log contents", string(contents))
@@ -184,34 +184,72 @@ func TestExtractTroubleshootBundleLinkBeforeTarget(t *testing.T) {
 	require.NoError(t, ExtractTroubleshootBundle(repacked, secondDest))
 	target, err = os.Readlink(filepath.Join(secondDest, "bundle", "aliases", "log.txt"))
 	require.NoError(t, err)
-	require.Equal(t, filepath.Join(secondDest, "bundle", "logs", "current.txt"), target)
-}
-
-func TestExtractTroubleshootBundlePreservesExistingFile(t *testing.T) {
-	destDir := t.TempDir()
-	name := filepath.Join(destDir, "existing.txt")
-	require.NoError(t, os.WriteFile(name, []byte("existing contents"), 0600))
-	archive := makeTarGz(t, []tarEntry{
-		{name: "existing.txt", typeflag: tar.TypeReg, content: "bundle contents"},
-	})
-
-	require.ErrorIs(t, ExtractTroubleshootBundle(archive, destDir), os.ErrExist)
-	contents, err := os.ReadFile(name)
+	require.Equal(t, filepath.Join("..", "logs", "current.txt"), target)
+	contents, err = os.ReadFile(filepath.Join(secondDest, "bundle", "aliases", "log.txt"))
 	require.NoError(t, err)
-	require.Equal(t, "existing contents", string(contents))
+	require.Equal(t, "log contents", string(contents))
 }
 
-func TestExtractTroubleshootBundleRequiresArchivedRegularTarget(t *testing.T) {
+func TestExtractTroubleshootBundleCanRetry(t *testing.T) {
 	destDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(destDir, "existing.txt"), []byte("existing contents"), 0600))
-	archive := makeTarGz(t, []tarEntry{
-		{name: "alias.txt", typeflag: tar.TypeSymlink, linkname: "existing.txt"},
-	})
+	entries := []tarEntry{
+		{name: "current.txt", typeflag: tar.TypeSymlink, linkname: "notes.txt"},
+		{name: "notes.txt", typeflag: tar.TypeReg, content: "first extraction"},
+	}
+	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, entries), destDir))
 
-	err := ExtractTroubleshootBundle(archive, destDir)
-	require.ErrorContains(t, err, "must target a regular file in the archive")
-	_, err = os.Lstat(filepath.Join(destDir, "alias.txt"))
+	name := filepath.Join(destDir, "notes.txt")
+	snapshot := filepath.Join(destDir, "snapshot.txt")
+	require.NoError(t, os.Link(name, snapshot))
+	entries[1].content = "updated"
+	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, entries), destDir))
+
+	contents, err := os.ReadFile(filepath.Join(destDir, "current.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "updated", string(contents))
+	contents, err = os.ReadFile(snapshot)
+	require.NoError(t, err)
+	require.Equal(t, "first extraction", string(contents))
+}
+
+func TestExtractTroubleshootBundlePreservesInBoundsAliases(t *testing.T) {
+	destDir := t.TempDir()
+	archive := makeTarGz(t, []tarEntry{
+		{name: "alias.txt", typeflag: tar.TypeSymlink, linkname: "current/notes.txt"},
+		{name: "current", typeflag: tar.TypeSymlink, linkname: "logs"},
+		{name: "pending.txt", typeflag: tar.TypeSymlink, linkname: "logs/pending.txt"},
+		{name: "logs", typeflag: tar.TypeDir},
+		{name: "logs/notes.txt", typeflag: tar.TypeReg, content: "log contents"},
+	})
+	require.NoError(t, ExtractTroubleshootBundle(archive, destDir))
+
+	contents, err := os.ReadFile(filepath.Join(destDir, "alias.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "log contents", string(contents))
+	current, err := os.Stat(filepath.Join(destDir, "current"))
+	require.NoError(t, err)
+	require.True(t, current.IsDir())
+	pending, err := os.Readlink(filepath.Join(destDir, "pending.txt"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join("logs", "pending.txt"), pending)
+	_, err = os.Stat(filepath.Join(destDir, "pending.txt"))
 	require.ErrorIs(t, err, os.ErrNotExist)
+
+	t.Setenv(collect.MaxConcurrentRedactorsEnvVar, "1")
+	result, err := collect.CollectorResultFromBundle(destDir)
+	require.NoError(t, err)
+	require.NoError(t, collect.RedactResult(destDir, result, nil))
+	target, err := os.Readlink(filepath.Join(destDir, "alias.txt"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join("current", "notes.txt"), target)
+	target, err = os.Readlink(filepath.Join(destDir, "current"))
+	require.NoError(t, err)
+	require.Equal(t, "logs", target)
+}
+
+func TestBundleAliasTargetRejectsAbsoluteArchiveTarget(t *testing.T) {
+	_, err := bundleAliasTarget("current.txt", "/bundle/notes.txt")
+	require.ErrorContains(t, err, "target must be a relative archive path")
 }
 
 func TestDownloadAndExtractSupportBundle(t *testing.T) {
