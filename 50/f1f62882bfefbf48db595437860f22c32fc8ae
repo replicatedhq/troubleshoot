@@ -1,0 +1,55 @@
+pkg/preflight/run.go
+  s_1666be699b84a8::t_66738349ac39e1 84-87,191
+pkg/collect/postgres_test.go
+  s_1666be699b84a8::t_33fa6f1fafb26b 141-156
+pkg/preflight/resolve_references_test.go
+  s_1666be699b84a8::t_c52214db4cf1f8 17,19,182-214,257-264
+  s_1666be699b84a8::t_4cd94b2e1c4ade 280
+  s_1666be699b84a8::t_33fa6f1fafb26b 1-5,9-11,13-16,18,21-91,93,97-134,136,140-175,177,179,287
+  s_1666be699b84a8::t_a5b06a80cf5c54 6-8,12,20,180-181,215-256,265-279,281-286
+  s_1666be699b84a8::t_b8758ec097526d 92,94-96,135,137-139,176,178
+internal/specs/specs.go
+  s_1666be699b84a8::t_3bad0f01a2d545 448-449,451,453,456-461
+  s_1666be699b84a8::t_f320fb25bc1f0f 77-84,92-96,206-208,224-225,387-388,390-397,406-409,415,439-442,450,452,454-455,464,466,468,471,473,481
+pkg/loader/loader.go
+  s_1666be699b84a8::t_64d192face3f5c 55-58,91-95,107,131,146,184-188,293-297,302,306,308-309
+  s_1666be699b84a8::t_b566e47a52f71f 414
+  s_1666be699b84a8::t_3bad0f01a2d545 111-118,138-140,298-301,303-305,307
+pkg/preflight/resolve_references.go
+  s_1666be699b84a8::t_66738349ac39e1 1-35,40,42-44,46,49-61,68-69,75-76,79-83,85-86,89-98,100-101,103-105,107-108,111,118-119,122-123,158-159,163,176-177,179-233,254-257
+  s_1666be699b84a8::t_56a0d36c08cf38 36-39,41,45,47-48,62-67,70-74,77-78,84,87-88,99,102,106,109-110,112-117,120-121,124-157,160-162,164-175,178,234-253
+internal/specs/specs_test.go
+  s_1666be699b84a8::t_c52214db4cf1f8 306-359
+pkg/apis/troubleshoot/v1beta3/collector_shared.go
+  s_1666be699b84a8::t_b566e47a52f71f 27-42
+pkg/apis/troubleshoot/v1beta3/collector_shared_test.go
+  s_1666be699b84a8::t_33fa6f1fafb26b 34,55,93
+pkg/preflight/validate_specs.go
+  s_1666be699b84a8::t_b566e47a52f71f 15
+  s_1666be699b84a8::t_b8758ec097526d 19-20,35-53
+  s_1666be699b84a8::t_64f2d6282c9432 54-55
+pkg/collect/postgres.go
+  s_1666be699b84a8::t_b566e47a52f71f 103-104
+pkg/preflight/read_specs.go
+  s_1666be699b84a8::t_b566e47a52f71f 44,52,56,62-72,74-75,78,90
+  s_1666be699b84a8::t_b8758ec097526d 57-60
+  s_1666be699b84a8::t_0a1a30c07002f6 61
+pkg/apis/troubleshoot/v1beta3/converter.go
+  s_1666be699b84a8::t_b566e47a52f71f 32,44-45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "50f1f62882bfefbf48db595437860f22c32fc8ae",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
