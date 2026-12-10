@@ -1,16 +1,65 @@
 package loader
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
+	"github.com/replicatedhq/troubleshoot/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/klog/v2"
 )
+
+func TestLoadSpecsMalformedV1Beta3PreflightPreservesNonStrictBehavior(t *testing.T) {
+	const credential = "fixture-password-must-not-be-logged"
+	const input = `apiVersion: troubleshoot.sh/v1beta3
+kind: Preflight
+spec:
+  collectors:
+    - postgres:
+        uri:
+          valueFrom:
+            secretKeyRef:
+              name: database
+              key: [` + credential + `]
+---
+apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+metadata:
+  name: unrelated-preflight
+`
+	state := klog.CaptureState()
+	t.Cleanup(state.Restore)
+	var warnings bytes.Buffer
+	klog.LogToStderr(false)
+	klog.SetOutput(&warnings)
+
+	opts := LoadOptions{RawSpec: input, PreservePreflightReferences: true}
+	kinds, err := LoadSpecs(context.Background(), opts)
+	require.NoError(t, err)
+	require.Empty(t, kinds.PreflightsV1Beta3)
+	require.Len(t, kinds.PreflightsV1Beta2, 1)
+	require.Equal(t, "unrelated-preflight", kinds.PreflightsV1Beta2[0].Name)
+	klog.Flush()
+	require.Contains(t, warnings.String(), "Skipping invalid v1beta3 Preflight in Troubleshoot document 1")
+	require.Contains(t, warnings.String(), "secretKeyRef.key")
+	require.NotContains(t, warnings.String(), credential)
+
+	opts.Strict = true
+	_, err = LoadSpecs(context.Background(), opts)
+	var exitErr types.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, constants.EXIT_CODE_SPEC_ISSUES, exitErr.ExitStatus())
+	require.ErrorContains(t, err, "Troubleshoot document 1")
+	require.ErrorContains(t, err, "secretKeyRef.key")
+	require.NotContains(t, err.Error(), credential)
+}
 
 func TestLoadSpecs_V1Beta3WithSecretRef(t *testing.T) {
 	// Create test secret

@@ -9,11 +9,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/replicatedhq/troubleshoot/internal/testutils"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/loader"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -304,7 +306,7 @@ spec:
 	require.NotNil(t, kinds.PreflightsV1Beta2[0].Spec.Collectors[0].Ceph)
 }
 
-func TestLoadAdditionalPreflightSpecFromURIsPreservesDocumentOrder(t *testing.T) {
+func TestEmbeddedPreflightURIReplacesStubWithFirstApplicationPreflight(t *testing.T) {
 	const referenced = `apiVersion: troubleshoot.sh/v1beta3
 kind: Preflight
 metadata:
@@ -341,7 +343,11 @@ spec:
 			t.Cleanup(server.Close)
 			kinds := loader.NewTroubleshootKinds()
 			kinds.PreflightsV1Beta2 = []troubleshootv1beta2.Preflight{{
-				Spec: troubleshootv1beta2.PreflightSpec{Uri: server.URL},
+				ObjectMeta: metav1.ObjectMeta{Name: "stub"},
+				Spec: troubleshootv1beta2.PreflightSpec{
+					Uri:        server.URL,
+					Collectors: []*troubleshootv1beta2.Collect{{DNS: &troubleshootv1beta2.DNS{}}},
+				},
 			}}
 
 			LoadAdditionalPreflightSpecFromURIs(context.Background(), kinds)
@@ -349,11 +355,64 @@ spec:
 				require.Empty(t, kinds.PreflightsV1Beta2)
 				require.Len(t, kinds.PreflightsV1Beta3, 1)
 				require.Equal(t, "referenced-preflight", kinds.PreflightsV1Beta3[0].Name)
+				require.Len(t, kinds.PreflightsV1Beta3[0].Spec.Collectors, 1)
+				require.NotNil(t, kinds.PreflightsV1Beta3[0].Spec.Collectors[0].Postgres)
 			} else {
 				require.Empty(t, kinds.PreflightsV1Beta3)
 				require.Len(t, kinds.PreflightsV1Beta2, 1)
 				require.Equal(t, "legacy-preflight", kinds.PreflightsV1Beta2[0].Name)
+				require.Len(t, kinds.PreflightsV1Beta2[0].Spec.Collectors, 1)
+				require.NotNil(t, kinds.PreflightsV1Beta2[0].Spec.Collectors[0].Ceph)
 			}
+
+			direct, err := LoadPreflightsFromCLIArgs(context.Background(), nil, []string{server.URL}, viper.New())
+			require.NoError(t, err)
+			require.Len(t, direct.PreflightsV1Beta2, 1)
+			require.Len(t, direct.PreflightsV1Beta3, 1)
 		})
+	}
+}
+
+func TestLoadPreflightsFromDiscoveredSpecsPreservesReferences(t *testing.T) {
+	const preflight = `apiVersion: troubleshoot.sh/v1beta3
+kind: Preflight
+metadata:
+  name: %s
+spec:
+  collectors:
+    - postgres:
+        uri:
+          valueFrom:
+            secretKeyRef:
+              name: database-credentials
+              key: uri
+`
+	client := testclient.NewSimpleClientset(
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "secret-spec", Namespace: "app", Labels: map[string]string{"app": "netbox"}},
+			Data:       map[string][]byte{constants.PreflightKey: []byte(fmt.Sprintf(preflight, "secret-preflight"))},
+		},
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "configmap-spec", Namespace: "app", Labels: map[string]string{"app": "netbox"}},
+			Data:       map[string]string{constants.PreflightKey: fmt.Sprintf(preflight, "configmap-preflight")},
+		},
+	)
+	t.Setenv("PREFLIGHT_LOAD_CLUSTER_SPECS", "true")
+	vp := viper.New()
+	vp.SetEnvPrefix("PREFLIGHT")
+	vp.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
+	vp.AutomaticEnv()
+	vp.Set("namespace", "app")
+	vp.Set("selector", []string{"app=netbox"})
+
+	kinds, err := LoadPreflightsFromCLIArgs(context.Background(), client, nil, vp)
+	require.NoError(t, err)
+	require.Empty(t, kinds.PreflightsV1Beta2)
+	require.Len(t, kinds.PreflightsV1Beta3, 2)
+	for _, preflight := range kinds.PreflightsV1Beta3 {
+		require.Equal(t, "database-credentials", preflight.Spec.Collectors[0].Postgres.URI.ValueFrom.SecretKeyRef.Name)
+	}
+	for _, action := range client.Actions() {
+		require.False(t, action.Matches("get", "secrets"), "references should stay unresolved during discovery")
 	}
 }

@@ -231,7 +231,7 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 	}
 
 	if vp.GetBool("load-cluster-specs") {
-		clusterKinds, err := LoadFromCluster(ctx, client, vp.GetStringSlice("selector"), vp.GetString("namespace"))
+		clusterKinds, err := loadFromCluster(ctx, client, vp.GetStringSlice("selector"), vp.GetString("namespace"), preservePreflightReferences)
 		if err != nil {
 			if kinds.IsEmpty() {
 				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
@@ -283,6 +283,10 @@ func downloadFromHttpURL(ctx context.Context, url string, headers map[string]str
 // to list & read secrets and configmaps from all namespaces, we will fallback to trying each
 // namespace individually, and eventually default to the configured kubeconfig namespace.
 func LoadFromCluster(ctx context.Context, client kubernetes.Interface, selectors []string, ns string) (*loader.TroubleshootKinds, error) {
+	return loadFromCluster(ctx, client, selectors, ns, false)
+}
+
+func loadFromCluster(ctx context.Context, client kubernetes.Interface, selectors []string, ns string, preservePreflightReferences bool) (*loader.TroubleshootKinds, error) {
 	klog.V(1).Infof("Load troubleshoot specs from the cluster using selectors: %v", selectors)
 
 	if reflect.DeepEqual(selectors, []string{"troubleshoot.sh/kind=support-bundle"}) {
@@ -375,9 +379,10 @@ func LoadFromCluster(ctx context.Context, client kubernetes.Interface, selectors
 
 	// Load troubleshoot specs from the raw specs
 	return loader.LoadSpecs(ctx, loader.LoadOptions{
-		RawSpecs:  rawSpecs,
-		Client:    client,
-		Namespace: ns,
+		RawSpecs:                    rawSpecs,
+		Client:                      client,
+		Namespace:                   ns,
+		PreservePreflightReferences: preservePreflightReferences,
 	})
 }
 

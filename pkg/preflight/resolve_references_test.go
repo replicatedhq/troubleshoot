@@ -212,6 +212,36 @@ func TestReferenceFailuresRespectPreflightGroupingAndLocalCollectors(t *testing.
 	require.Len(t, resolved[3].Spec.Analyzers, 1)
 }
 
+func TestNamedDatabaseFailureDoesNotAffectDefaultPostgresAnalyzer(t *testing.T) {
+	strict := &multitype.BoolOrString{Type: multitype.Bool, BoolVal: true}
+	preflights, failures := applyReferenceFailures([]resolvedPreflight{{
+		spec: v2.Preflight{Spec: v2.PreflightSpec{
+			Collectors: []*v2.Collect{{Postgres: &v2.Database{}}},
+			Analyzers: []*v2.Analyze{{Postgres: &v2.DatabaseAnalyze{
+				AnalyzeMeta: v2.AnalyzeMeta{CheckName: "Default database", Strict: strict},
+				Outcomes:    []*v2.Outcome{{Pass: &v2.SingleOutcome{When: "connected == true", Message: "Connected"}}},
+			}}},
+		}},
+		failures: []*databaseReferenceFailure{{
+			check:   newDatabaseCheck("postgres", "db"),
+			message: "reference denied",
+		}},
+	}})
+
+	require.Len(t, failures, 1)
+	require.Equal(t, "db", failures[0].Title)
+	require.False(t, failures[0].Strict)
+	require.Len(t, preflights[0].Spec.Analyzers, 1)
+	results, err := analyzer.Analyze(context.Background(), preflights[0].Spec.Analyzers[0], func(path string) ([]byte, error) {
+		require.Equal(t, "postgres/postgres.json", path)
+		return []byte(`{"isConnected":true}`), nil
+	}, nil)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.True(t, results[0].IsPass)
+	require.True(t, results[0].Strict)
+}
+
 func TestReferencedApplicationPreflightRunsFromStdin(t *testing.T) {
 	var credentialRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

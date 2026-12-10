@@ -2,6 +2,7 @@ package loader
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 
@@ -260,7 +261,7 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, error) {
 	kinds := NewTroubleshootKinds()
 
-	for _, doc := range splitdocs {
+	for index, doc := range splitdocs {
 		// Check if this is a v1beta3 spec
 		var parsed parsedDoc
 		if err := yaml.Unmarshal([]byte(doc), &parsed); err == nil && parsed.APIVersion == constants.Troubleshootv1beta3Kind {
@@ -294,12 +295,14 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 				// Preserve the typed form for fields that the v1beta2 schema cannot
 				// represent. No referenced values are read while loading specs.
 				typed, _, err := decoder.Decode([]byte(doc), nil, nil)
-				if err != nil {
-					return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, errors.New("invalid v1beta3 Preflight spec"))
-				}
 				preflight, ok := typed.(*troubleshootv1beta3.Preflight)
-				if !ok {
-					return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, errors.New("invalid v1beta3 Preflight spec"))
+				if err != nil || !ok {
+					diagnostic := describePreflightDecodeError(index+1, err)
+					if l.strict {
+						return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, diagnostic)
+					}
+					klog.Warningf("Skipping %s", diagnostic)
+					continue
 				}
 				if len(kinds.PreflightsV1Beta2) == 0 && len(kinds.PreflightsV1Beta3) == 0 {
 					kinds.firstPreflightUsesReferences = true
@@ -340,6 +343,16 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 	klog.V(2).Infof("Loaded %d troubleshoot specs successfully", kinds.Len())
 
 	return kinds, nil
+}
+
+func describePreflightDecodeError(document int, err error) error {
+	// Decoder error text and the rendered document can include literal
+	// credentials. Use only the schema field, when available, and the position.
+	var typeError *json.UnmarshalTypeError
+	if errors.As(err, &typeError) && typeError.Field != "" {
+		return errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: check the type of %q", document, typeError.Field)
+	}
+	return errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: check the rendered field names and types", document)
 }
 
 // loadV1Beta3Spec handles loading and resolving v1beta3 specs
