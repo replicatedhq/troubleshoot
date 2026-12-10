@@ -303,3 +303,57 @@ spec:
 	require.Len(t, kinds.PreflightsV1Beta2[0].Spec.Collectors, 1)
 	require.NotNil(t, kinds.PreflightsV1Beta2[0].Spec.Collectors[0].Ceph)
 }
+
+func TestLoadAdditionalPreflightSpecFromURIsPreservesDocumentOrder(t *testing.T) {
+	const referenced = `apiVersion: troubleshoot.sh/v1beta3
+kind: Preflight
+metadata:
+  name: referenced-preflight
+spec:
+  collectors:
+    - postgres:
+        uri:
+          valueFrom:
+            secretKeyRef:
+              name: database
+              key: uri
+`
+	const legacy = `apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+metadata:
+  name: legacy-preflight
+spec:
+  collectors:
+    - ceph: {}
+`
+	for _, test := range []struct {
+		name          string
+		body          string
+		wantReference bool
+	}{
+		{name: "referenced first", body: referenced + "---\n" + legacy, wantReference: true},
+		{name: "legacy first", body: legacy + "---\n" + referenced},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, test.body)
+			}))
+			t.Cleanup(server.Close)
+			kinds := loader.NewTroubleshootKinds()
+			kinds.PreflightsV1Beta2 = []troubleshootv1beta2.Preflight{{
+				Spec: troubleshootv1beta2.PreflightSpec{Uri: server.URL},
+			}}
+
+			LoadAdditionalPreflightSpecFromURIs(context.Background(), kinds)
+			if test.wantReference {
+				require.Empty(t, kinds.PreflightsV1Beta2)
+				require.Len(t, kinds.PreflightsV1Beta3, 1)
+				require.Equal(t, "referenced-preflight", kinds.PreflightsV1Beta3[0].Name)
+			} else {
+				require.Empty(t, kinds.PreflightsV1Beta3)
+				require.Len(t, kinds.PreflightsV1Beta2, 1)
+				require.Equal(t, "legacy-preflight", kinds.PreflightsV1Beta2[0].Name)
+			}
+		})
+	}
+}

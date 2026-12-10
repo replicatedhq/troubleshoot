@@ -100,7 +100,8 @@ func (c *CollectPostgres) createConnectConfig(tlsDir string) (*pgx.ConnConfig, e
 
 	cfg, err := pgx.ParseConfig(c.Collector.URI)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to parse postgres config")
+		// Driver parse errors can contain the URI, including malformed credentials.
+		return nil, errors.New("invalid postgres connection URI or configuration")
 	}
 	klog.V(2).Infof("Successfully parsed postgres config")
 

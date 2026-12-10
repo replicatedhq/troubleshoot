@@ -41,7 +41,7 @@ func readSpecs(args []string) (*loader.TroubleshootKinds, error) {
 	}()
 
 	ctx := context.Background()
-	kinds, err := specs.LoadFromCLIArgs(ctx, client, processedArgs, viper.GetViper())
+	kinds, err := specs.LoadPreflightsFromCLIArgs(ctx, client, processedArgs, viper.GetViper())
 	if err != nil {
 		return nil, err
 	}
@@ -49,27 +49,15 @@ func readSpecs(args []string) (*loader.TroubleshootKinds, error) {
 	// Load additional specs from URIs
 	// only when no-uri flag is not set
 	if !viper.GetBool("no-uri") {
-		specs.LoadAdditionalSpecFromURIs(ctx, kinds)
+		specs.LoadAdditionalPreflightSpecFromURIs(ctx, kinds)
 	}
 
 	ret := loader.NewTroubleshootKinds()
-
-	// Concatenate all preflight inclusterSpecs that don't have an upload destination
-	inclusterSpecs := []troubleshootv1beta2.Preflight{}
-	var concatenatedSpec *troubleshootv1beta2.Preflight
-	for _, v := range kinds.PreflightsV1Beta2 {
-		v := v // https://golang.org/doc/faq#closures_and_goroutines
-		if v.Spec.UploadResultsTo == "" {
-			concatenatedSpec = ConcatPreflightSpec(concatenatedSpec, &v)
-		} else {
-			inclusterSpecs = append(inclusterSpecs, v)
-		}
+	ret.PreflightsV1Beta3 = kinds.PreflightsV1Beta3
+	ret.PreflightsV1Beta2 = kinds.PreflightsV1Beta2
+	if len(ret.PreflightsV1Beta3) == 0 {
+		ret.PreflightsV1Beta2 = concatAppPreflights(ret.PreflightsV1Beta2)
 	}
-
-	if concatenatedSpec != nil {
-		inclusterSpecs = append(inclusterSpecs, *concatenatedSpec)
-	}
-	ret.PreflightsV1Beta2 = inclusterSpecs
 
 	var hostSpec *troubleshootv1beta2.HostPreflight
 	for _, v := range kinds.HostPreflightsV1Beta2 {
@@ -81,6 +69,25 @@ func readSpecs(args []string) (*loader.TroubleshootKinds, error) {
 	}
 
 	return ret, nil
+}
+
+// Concatenate cluster preflights without an upload destination.
+func concatAppPreflights(specs []troubleshootv1beta2.Preflight) []troubleshootv1beta2.Preflight {
+	inclusterSpecs := []troubleshootv1beta2.Preflight{}
+	var concatenatedSpec *troubleshootv1beta2.Preflight
+	for _, v := range specs {
+		v := v // https://golang.org/doc/faq#closures_and_goroutines
+		if v.Spec.UploadResultsTo == "" {
+			concatenatedSpec = ConcatPreflightSpec(concatenatedSpec, &v)
+		} else {
+			inclusterSpecs = append(inclusterSpecs, v)
+		}
+	}
+
+	if concatenatedSpec != nil {
+		inclusterSpecs = append(inclusterSpecs, *concatenatedSpec)
+	}
+	return inclusterSpecs
 }
 
 // preprocessV1Beta3Specs processes v1beta3 specs with template rendering if values are provided

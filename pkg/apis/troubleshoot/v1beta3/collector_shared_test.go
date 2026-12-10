@@ -31,7 +31,7 @@ func TestSharedCollectorsSurviveConversion(t *testing.T) {
 			require.NoError(t, json.Unmarshal(input, &original))
 			var collector Collect
 			require.NoError(t, json.Unmarshal(input, &collector))
-			converted, err := convertCollector(context.Background(), &collector, nil, "")
+			converted, err := ConvertCollector(context.Background(), &collector, nil, "")
 			require.NoError(t, err)
 			require.Equal(t, &original, converted)
 			encoded, err := json.Marshal(collector.DeepCopy())
@@ -52,7 +52,7 @@ func TestCollectorDatabaseAndSharedFieldsRoundTrip(t *testing.T) {
 			encoded, err := json.Marshal(collector.DeepCopy())
 			require.NoError(t, err)
 			require.JSONEq(t, input, string(encoded))
-			converted, err := convertCollector(context.Background(), &collector, nil, "")
+			converted, err := ConvertCollector(context.Background(), &collector, nil, "")
 			require.NoError(t, err)
 			encoded, err = json.Marshal(converted)
 			require.NoError(t, err)
@@ -90,7 +90,7 @@ func TestCollectorDatabaseReferencesRoundTrip(t *testing.T) {
 			require.JSONEq(t, input, string(encoded))
 			var roundTrip Collect
 			require.NoError(t, json.Unmarshal(encoded, &roundTrip))
-			converted, err := convertCollector(context.Background(), &roundTrip, client, "test")
+			converted, err := ConvertCollector(context.Background(), &roundTrip, client, "test")
 			require.NoError(t, err)
 			encoded, err = json.Marshal(converted)
 			require.NoError(t, err)

@@ -29,7 +29,7 @@ func ConvertToV1Beta2WithResolution(
 	if v3spec.Collectors != nil {
 		v2collectors := make([]*troubleshootv1beta2.Collect, 0, len(v3spec.Collectors))
 		for _, v3collector := range v3spec.Collectors {
-			v2collector, err := convertCollector(ctx, v3collector, client, defaultNamespace)
+			v2collector, err := ConvertCollector(ctx, v3collector, client, defaultNamespace)
 			if err != nil {
 				return nil, fmt.Errorf("failed to convert collector: %w", err)
 			}
@@ -41,8 +41,8 @@ func ConvertToV1Beta2WithResolution(
 	return v2spec, nil
 }
 
-// convertCollector converts a v1beta3 Collect to v1beta2 Collect
-func convertCollector(
+// ConvertCollector converts one collector and resolves its value references.
+func ConvertCollector(
 	ctx context.Context,
 	v3collector *Collect,
 	client kubernetes.Interface,
