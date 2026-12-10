@@ -4,9 +4,11 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 
 	getter "github.com/hashicorp/go-getter"
@@ -158,13 +160,22 @@ func downloadTroubleshootBundle(bundleURL string, destDir string) error {
 }
 
 func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
-	// TODO: Move to separate package e.g support bundle package, or sbutils
-	// if there are cyclic dependencies
 	gzReader, err := gzip.NewReader(reader)
 	if err != nil {
 		return errors.Wrap(err, "failed to create gzip reader")
 	}
+	defer gzReader.Close()
 
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return errors.Wrap(err, "failed to create extraction directory")
+	}
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return errors.Wrap(err, "failed to open extraction directory")
+	}
+	defer root.Close()
+
+	var aliases []bundleAlias
 	tarReader := tar.NewReader(gzReader)
 	for {
 		header, err := tarReader.Next()
@@ -175,48 +186,119 @@ func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
 			return errors.Wrap(err, "failed to read header from tar")
 		}
 
+		name, err := filepath.Localize(path.Clean(header.Name))
+		if err != nil {
+			return errors.Wrapf(err, "tar entry %q is not a local path", header.Name)
+		}
+
 		switch header.Typeflag {
 		case tar.TypeDir:
-			name := filepath.Join(destDir, header.Name)
-			if err := os.MkdirAll(name, os.FileMode(header.Mode)); err != nil {
-				return errors.Wrap(err, "failed to mkdir")
+			if err := root.MkdirAll(name, header.FileInfo().Mode().Perm()); err != nil {
+				return errors.Wrapf(err, "failed to create directory %q", header.Name)
 			}
 		case tar.TypeReg:
-			destFileName := filepath.Join(destDir, header.Name)
-
-			dirName := filepath.Dir(destFileName)
-			if err := os.MkdirAll(dirName, 0755); err != nil {
-				return errors.Wrapf(err, "failed to mkdir for file %s", header.Name)
-			}
-
-			file, err := os.OpenFile(destFileName, os.O_RDWR|os.O_CREATE, os.FileMode(header.Mode))
-			if err != nil {
-				return errors.Wrap(err, "failed to open tar file")
-			}
-			_, err = io.Copy(file, tarReader)
-			file.Close()
-			if err != nil {
-				return errors.Wrap(err, "failed to extract file")
+			if err := extractBundleFile(root, name, header.FileInfo().Mode().Perm(), tarReader); err != nil {
+				return errors.Wrapf(err, "failed to extract file %q", header.Name)
 			}
 		case tar.TypeSymlink:
-			destFileName := filepath.Join(destDir, header.Name)
-
-			dirName := filepath.Dir(destFileName)
-			if err := os.MkdirAll(dirName, 0755); err != nil {
-				return errors.Wrapf(err, "failed to mkdir for symlink %s", header.Name)
-			}
-
-			// Symlink targets should be absolute paths after extraction
-			// for other parts of the code to work correctly e.g redaction, CollectorResult
-			targetPath := filepath.Join(filepath.Dir(destFileName), header.Linkname)
-			err = os.Symlink(targetPath, destFileName)
+			target, err := bundleAliasTarget(name, header.Linkname)
 			if err != nil {
-				return errors.Wrap(err, "failed to create symlink")
+				return errors.Wrapf(err, "invalid symlink target for %q", header.Name)
 			}
+			aliases = append(aliases, bundleAlias{name: name, target: target})
 		}
 	}
 
+	return createBundleAliases(root, aliases)
+}
+
+type bundleAlias struct {
+	name   string
+	target string
+}
+
+func createBundleAliases(root *os.Root, aliases []bundleAlias) (err error) {
+	var created []string
+	defer func() {
+		if err != nil {
+			for i := len(created) - 1; i >= 0; i-- {
+				if cleanupErr := root.Remove(created[i]); cleanupErr != nil {
+					klog.Warningf("Failed to remove symlink %q: %v", created[i], cleanupErr)
+				}
+			}
+		}
+	}()
+
+	// Create links only after all regular files have been written, so archive
+	// links cannot redirect file writes. Relative links can be checked by Root.
+	for _, link := range aliases {
+		if err := root.MkdirAll(filepath.Dir(link.name), 0755); err != nil {
+			return errors.Wrapf(err, "failed to create parent directory for symlink %q", link.name)
+		}
+		if err := root.Symlink(link.target, link.name); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				if existing, readErr := root.Readlink(link.name); readErr == nil && existing == link.target {
+					continue
+				}
+			}
+			return errors.Wrapf(err, "failed to create symlink %q", link.name)
+		}
+		created = append(created, link.name)
+	}
+
+	// Stat through Root after all links exist so directory aliases and chains
+	// work. A missing target within Root is a valid dangling link.
+	for _, link := range aliases {
+		info, err := root.Stat(link.name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return errors.Wrapf(err, "failed to validate symlink %q", link.name)
+		}
+		if !info.Mode().IsRegular() && !info.IsDir() {
+			return errors.Errorf("symlink %q must target a regular file or directory", link.name)
+		}
+	}
 	return nil
+}
+
+func extractBundleFile(root *os.Root, name string, mode os.FileMode, reader io.Reader) error {
+	dir := filepath.Dir(name)
+	if err := root.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+
+	// Stage beside the destination and replace the directory entry. Opening an
+	// existing entry for writing could modify the target of a link.
+	tempName := filepath.Join(dir, ".troubleshoot-"+rand.Text())
+	file, err := root.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tempName)
+
+	_, copyErr := io.Copy(file, reader)
+	closeErr := file.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return root.Rename(tempName, name)
+}
+
+func bundleAliasTarget(name, target string) (string, error) {
+	if target == "" || path.IsAbs(target) || filepath.VolumeName(filepath.FromSlash(target)) != "" {
+		return "", errors.New("target must be a relative archive path")
+	}
+	dir := filepath.Dir(name)
+	localTarget, err := filepath.Localize(path.Join(filepath.ToSlash(dir), target))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Rel(dir, localTarget)
 }
 
 func parseAnalyzers(spec string) ([]*troubleshootv1beta2.Analyze, []*troubleshootv1beta2.HostAnalyze, error) {

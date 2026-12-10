@@ -92,16 +92,39 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 				// some extra logic to ensure that a spec filtering only symlinks still works.
 				if info.Mode().Type() == os.ModeSymlink {
 					symlink := file
-					target, err := os.Readlink(filepath.Join(bundlePath, symlink))
-					if err != nil {
-						errorCh <- errors.Wrap(err, "failed to read symlink")
+					target, err := filepath.EvalSymlinks(filepath.Join(bundlePath, symlink))
+					if os.IsNotExist(err) {
 						return
 					}
-					// Get the relative path to the target file to conform with
-					// the path formats of the CollectorResult
-					file, err = filepath.Rel(bundlePath, target)
+					if err != nil {
+						errorCh <- errors.Wrap(err, "failed to resolve symlink")
+						return
+					}
+					targetInfo, err := os.Stat(target)
+					if os.IsNotExist(err) {
+						return
+					}
+					if err != nil {
+						errorCh <- errors.Wrap(err, "failed to stat symlink target")
+						return
+					}
+					if targetInfo.IsDir() {
+						// The directory's files are already collected by their real paths.
+						return
+					}
+					root, err := filepath.EvalSymlinks(bundlePath)
+					if err != nil {
+						errorCh <- errors.Wrap(err, "failed to resolve bundle path")
+						return
+					}
+					// Resolve the whole chain so redacting a file preserves its aliases.
+					file, err = filepath.Rel(root, target)
 					if err != nil {
 						errorCh <- errors.Wrap(err, "failed to get relative path")
+						return
+					}
+					if !filepath.IsLocal(file) {
+						errorCh <- errors.Errorf("symlink %q points outside the bundle", symlink)
 						return
 					}
 					klog.V(4).Infof("Redacting %s (symlink => %s)\n", file, symlink)

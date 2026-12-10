@@ -1,13 +1,256 @@
 package analyzer
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/replicatedhq/troubleshoot/internal/testutils"
+	"github.com/replicatedhq/troubleshoot/pkg/collect"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+// tarEntry describes one entry to write into an in-memory bundle archive.
+type tarEntry struct {
+	name     string
+	typeflag byte
+	linkname string
+	content  string
+}
+
+// makeTarGz builds a gzipped tar archive in memory from the given entries.
+func makeTarGz(t *testing.T, entries []tarEntry) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+
+	for _, e := range entries {
+		hdr := &tar.Header{
+			Name:     e.name,
+			Typeflag: e.typeflag,
+			Mode:     0o755,
+		}
+		switch e.typeflag {
+		case tar.TypeReg:
+			hdr.Mode = 0o644
+			hdr.Size = int64(len(e.content))
+		case tar.TypeSymlink:
+			hdr.Linkname = e.linkname
+		}
+		require.NoError(t, tw.WriteHeader(hdr))
+		if e.typeflag == tar.TypeReg {
+			_, err := tw.Write([]byte(e.content))
+			require.NoError(t, err)
+		}
+	}
+
+	require.NoError(t, tw.Close())
+	require.NoError(t, gw.Close())
+	return &buf
+}
+
+func TestExtractTroubleshootBundle(t *testing.T) {
+	tests := []struct {
+		name    string
+		entries []tarEntry
+		wantErr bool
+		// verify runs after a successful extraction
+		verify func(t *testing.T, destDir string)
+	}{
+		{
+			name: "regular file within destination succeeds",
+			entries: []tarEntry{
+				{name: "bundle/file.txt", typeflag: tar.TypeReg, content: "hello"},
+			},
+			verify: func(t *testing.T, destDir string) {
+				assert.FileExists(t, filepath.Join(destDir, "bundle", "file.txt"))
+			},
+		},
+		{
+			name: "directory within destination succeeds",
+			entries: []tarEntry{
+				{name: "bundle/subdir", typeflag: tar.TypeDir},
+			},
+			verify: func(t *testing.T, destDir string) {
+				assert.DirExists(t, filepath.Join(destDir, "bundle", "subdir"))
+			},
+		},
+		{
+			name: "path traversal regular file is rejected",
+			entries: []tarEntry{
+				{name: "../outside.txt", typeflag: tar.TypeReg, content: "escape"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "path traversal directory is rejected",
+			entries: []tarEntry{
+				{name: "../outside-dir", typeflag: tar.TypeDir},
+			},
+			wantErr: true,
+		},
+		{
+			name: "symlink with in-root target succeeds",
+			entries: []tarEntry{
+				{name: "bundle/target.txt", typeflag: tar.TypeReg, content: "data"},
+				{name: "bundle/link.txt", typeflag: tar.TypeSymlink, linkname: "target.txt"},
+			},
+			verify: func(t *testing.T, destDir string) {
+				link := filepath.Join(destDir, "bundle", "link.txt")
+				fi, err := os.Lstat(link)
+				require.NoError(t, err)
+				assert.NotZero(t, fi.Mode()&os.ModeSymlink)
+			},
+		},
+		{
+			name: "symlink escaping the destination is rejected",
+			entries: []tarEntry{
+				{name: "bundle/evil-link", typeflag: tar.TypeSymlink, linkname: "../../outside-target"},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			destDir := t.TempDir()
+			err := ExtractTroubleshootBundle(makeTarGz(t, tt.entries), destDir)
+
+			if tt.wantErr {
+				require.Error(t, err)
+				// Nothing from the offending entry may exist outside destDir.
+				parent := filepath.Dir(destDir)
+				assert.NoFileExists(t, filepath.Join(parent, "outside.txt"))
+				assert.NoDirExists(t, filepath.Join(parent, "outside-dir"))
+				return
+			}
+			require.NoError(t, err)
+			if tt.verify != nil {
+				tt.verify(t, destDir)
+			}
+		})
+	}
+}
+
+// TestExtractTroubleshootBundleSiblingPrefix ensures the containment check is
+// separator-aware: an entry resolving to a sibling directory that merely shares
+// the destination's string prefix (e.g. destination "/tmp/bundle" and entry
+// resolving to "/tmp/bundle-escape") must be rejected.
+func TestExtractTroubleshootBundleSiblingPrefix(t *testing.T) {
+	parent := t.TempDir()
+	destDir := filepath.Join(parent, "bundle")
+	require.NoError(t, os.Mkdir(destDir, 0o755))
+
+	archive := makeTarGz(t, []tarEntry{
+		{name: "../bundle-escape/file.txt", typeflag: tar.TypeReg, content: "escape"},
+	})
+
+	err := ExtractTroubleshootBundle(archive, destDir)
+	require.Error(t, err)
+	assert.NoDirExists(t, filepath.Join(parent, "bundle-escape"))
+}
+
+func TestExtractTroubleshootBundleLinkBeforeTarget(t *testing.T) {
+	destDir := t.TempDir()
+	archive := makeTarGz(t, []tarEntry{
+		{name: "bundle/aliases/log.txt", typeflag: tar.TypeSymlink, linkname: "../logs/current.txt"},
+		{name: "bundle/logs/current.txt", typeflag: tar.TypeReg, content: "log contents"},
+	})
+
+	require.NoError(t, ExtractTroubleshootBundle(archive, destDir))
+	linkPath := filepath.Join(destDir, "bundle", "aliases", "log.txt")
+	target, err := os.Readlink(linkPath)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join("..", "logs", "current.txt"), target)
+	contents, err := os.ReadFile(linkPath)
+	require.NoError(t, err)
+	require.Equal(t, "log contents", string(contents))
+
+	bundleDir := filepath.Join(destDir, "bundle")
+	result, err := collect.CollectorResultFromBundle(bundleDir)
+	require.NoError(t, err)
+	repackedPath := filepath.Join(t.TempDir(), "bundle.tar.gz")
+	require.NoError(t, result.ArchiveBundle(bundleDir, repackedPath))
+
+	repacked, err := os.Open(repackedPath)
+	require.NoError(t, err)
+	defer repacked.Close()
+	secondDest := t.TempDir()
+	require.NoError(t, ExtractTroubleshootBundle(repacked, secondDest))
+	target, err = os.Readlink(filepath.Join(secondDest, "bundle", "aliases", "log.txt"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join("..", "logs", "current.txt"), target)
+	contents, err = os.ReadFile(filepath.Join(secondDest, "bundle", "aliases", "log.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "log contents", string(contents))
+}
+
+func TestExtractTroubleshootBundleCanRetry(t *testing.T) {
+	destDir := t.TempDir()
+	entries := []tarEntry{
+		{name: "current.txt", typeflag: tar.TypeSymlink, linkname: "notes.txt"},
+		{name: "notes.txt", typeflag: tar.TypeReg, content: "first extraction"},
+	}
+	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, entries), destDir))
+
+	name := filepath.Join(destDir, "notes.txt")
+	snapshot := filepath.Join(destDir, "snapshot.txt")
+	require.NoError(t, os.Link(name, snapshot))
+	entries[1].content = "updated"
+	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, entries), destDir))
+
+	contents, err := os.ReadFile(filepath.Join(destDir, "current.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "updated", string(contents))
+	contents, err = os.ReadFile(snapshot)
+	require.NoError(t, err)
+	require.Equal(t, "first extraction", string(contents))
+}
+
+func TestExtractTroubleshootBundlePreservesInBoundsAliases(t *testing.T) {
+	destDir := t.TempDir()
+	archive := makeTarGz(t, []tarEntry{
+		{name: "alias.txt", typeflag: tar.TypeSymlink, linkname: "current/notes.txt"},
+		{name: "current", typeflag: tar.TypeSymlink, linkname: "logs"},
+		{name: "pending.txt", typeflag: tar.TypeSymlink, linkname: "logs/pending.txt"},
+		{name: "logs", typeflag: tar.TypeDir},
+		{name: "logs/notes.txt", typeflag: tar.TypeReg, content: "log contents"},
+	})
+	require.NoError(t, ExtractTroubleshootBundle(archive, destDir))
+
+	contents, err := os.ReadFile(filepath.Join(destDir, "alias.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "log contents", string(contents))
+	current, err := os.Stat(filepath.Join(destDir, "current"))
+	require.NoError(t, err)
+	require.True(t, current.IsDir())
+	pending, err := os.Readlink(filepath.Join(destDir, "pending.txt"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join("logs", "pending.txt"), pending)
+	_, err = os.Stat(filepath.Join(destDir, "pending.txt"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	t.Setenv(collect.MaxConcurrentRedactorsEnvVar, "1")
+	result, err := collect.CollectorResultFromBundle(destDir)
+	require.NoError(t, err)
+	require.NoError(t, collect.RedactResult(destDir, result, nil))
+	target, err := os.Readlink(filepath.Join(destDir, "alias.txt"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join("current", "notes.txt"), target)
+	target, err = os.Readlink(filepath.Join(destDir, "current"))
+	require.NoError(t, err)
+	require.Equal(t, "logs", target)
+}
+
+func TestBundleAliasTargetRejectsAbsoluteArchiveTarget(t *testing.T) {
+	_, err := bundleAliasTarget("current.txt", "/bundle/notes.txt")
+	require.ErrorContains(t, err, "target must be a relative archive path")
+}
 
 func TestDownloadAndExtractSupportBundle(t *testing.T) {
 	// TODO: Add tests for web url downloads
