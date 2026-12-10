@@ -35,7 +35,7 @@ func (c *CollectPostgres) IsExcluded() (bool, error) {
 	return isExcluded(c.Collector.Exclude)
 }
 
-func (c *CollectPostgres) createConnectConfig() (*pgx.ConnConfig, error) {
+func (c *CollectPostgres) createConnectConfig(tlsDir string) (*pgx.ConnConfig, error) {
 	if c.Collector.URI == "" {
 		return nil, errors.New("postgres uri cannot be empty")
 	}
@@ -52,16 +52,11 @@ func (c *CollectPostgres) createConnectConfig() (*pgx.ConnConfig, error) {
 
 		// Drop the TLS params to files and set the paths to their
 		// respective environment variables
-		// The environment variables are unset after the connection config
-		// is created. Their respective files are deleted as well.
-		tmpdir, err := os.MkdirTemp("", "ts-postgres-collector")
-		if err != nil {
-			return nil, errors.Wrap(err, "failed to create temp dir to store postgres collector TLS files")
-		}
-		defer os.RemoveAll(tmpdir)
+		// pgx reads the environment during parsing and reloads the client
+		// certificate and key from disk during the TLS handshake.
 
 		if caCert != "" {
-			caCertPath := filepath.Join(tmpdir, "ca.crt")
+			caCertPath := filepath.Join(tlsDir, "ca.crt")
 			err = os.WriteFile(caCertPath, []byte(caCert), 0644)
 			if err != nil {
 				return nil, errors.Wrap(err, "failed to write ca cert to file")
@@ -75,7 +70,7 @@ func (c *CollectPostgres) createConnectConfig() (*pgx.ConnConfig, error) {
 		}
 
 		if clientCert != "" {
-			clientCertPath := filepath.Join(tmpdir, "client.crt")
+			clientCertPath := filepath.Join(tlsDir, "client.crt")
 			err = os.WriteFile(clientCertPath, []byte(clientCert), 0644)
 			if err != nil {
 				return nil, errors.Wrap(err, "failed to write client cert to file")
@@ -89,7 +84,7 @@ func (c *CollectPostgres) createConnectConfig() (*pgx.ConnConfig, error) {
 		}
 
 		if clientKey != "" {
-			clientKeyPath := filepath.Join(tmpdir, "client.key")
+			clientKeyPath := filepath.Join(tlsDir, "client.key")
 			err = os.WriteFile(clientKeyPath, []byte(clientKey), 0600)
 			if err != nil {
 				return nil, errors.Wrap(err, "failed to write client key to file")
@@ -113,7 +108,17 @@ func (c *CollectPostgres) createConnectConfig() (*pgx.ConnConfig, error) {
 }
 
 func (c *CollectPostgres) connect() (*pgx.Conn, error) {
-	connCfg, err := c.createConnectConfig()
+	var tlsDir string
+	if c.Collector.TLS != nil {
+		var err error
+		tlsDir, err = os.MkdirTemp("", "ts-postgres-collector")
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to create temp dir to store postgres collector TLS files")
+		}
+		defer os.RemoveAll(tlsDir)
+	}
+
+	connCfg, err := c.createConnectConfig(tlsDir)
 	if err != nil {
 		return nil, err
 	}

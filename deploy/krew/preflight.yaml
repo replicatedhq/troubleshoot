@@ -77,7 +77,7 @@ spec:
     terminal-based UI on the workstation that executed the command.
 
     For information on creating a Preflight manifest, view the documentation
-    at https://help.replicated.com/docs/troubleshoot/kubernetes/analysis/
+    at https://troubleshoot.sh/docs/analyze/
 
     Usage:
       $ kubectl preflight <uri/path>
@@ -93,7 +93,7 @@ spec:
 
     Documentation:
       Full documentation on this plugin is available at:
-      https://help.replicated.com/docs/troubleshoot/kubernetes/preflight/overview/
+      https://troubleshoot.sh/docs/preflight/introduction/
 
       For application developers writing collectors and analyzers:
-      https://help.replicated.com/docs/troubleshoot/kubernetes/collectors/defining-collectors/
+      https://troubleshoot.sh/docs/collect/
