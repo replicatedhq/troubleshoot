@@ -74,6 +74,14 @@ var httpClient = &http.Client{
 // It will contain opinionated logic for CLI commands such as interpreting viper flags,
 // supporting secret/ uri format, downloading from OCI registry and other URLs, etc.
 func LoadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []string, vp *viper.Viper) (*loader.TroubleshootKinds, error) {
+	return loadFromCLIArgs(ctx, client, args, vp, false)
+}
+
+func LoadPreflightsFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []string, vp *viper.Viper) (*loader.TroubleshootKinds, error) {
+	return loadFromCLIArgs(ctx, client, args, vp, true)
+}
+
+func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []string, vp *viper.Viper, preservePreflightReferences bool) (*loader.TroubleshootKinds, error) {
 	// Let's always ensure we have a context
 	if ctx == nil {
 		ctx = context.Background()
@@ -81,6 +89,11 @@ func LoadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 
 	allURLSpecs := loader.NewTroubleshootKinds()
 	rawSpecs := []string{}
+	loadOptions := loader.LoadOptions{
+		Client:                      client,
+		Namespace:                   vp.GetString("namespace"),
+		PreservePreflightReferences: preservePreflightReferences,
+	}
 
 	for _, v := range args {
 		if strings.HasPrefix(v, "secret/") {
@@ -190,11 +203,9 @@ func LoadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 				}
 
 				// load URL spec first to remove URI key from the spec
-				urlSpec, err := loader.LoadSpecs(ctx, loader.LoadOptions{
-					RawSpec:   rawURLSpec,
-					Client:    client,
-					Namespace: vp.GetString("namespace"),
-				})
+				urlLoadOptions := loadOptions
+				urlLoadOptions.RawSpec = rawURLSpec
+				urlSpec, err := loader.LoadSpecs(ctx, urlLoadOptions)
 				if err != nil {
 					fmt.Println(color.YellowString("failed to load spec from URI %q: %v\n", v, err))
 					continue
@@ -210,11 +221,8 @@ func LoadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 		}
 	}
 
-	kinds, err := loader.LoadSpecs(ctx, loader.LoadOptions{
-		RawSpecs:  rawSpecs,
-		Client:    client,
-		Namespace: vp.GetString("namespace"),
-	})
+	loadOptions.RawSpecs = rawSpecs
+	kinds, err := loader.LoadSpecs(ctx, loadOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +231,7 @@ func LoadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 	}
 
 	if vp.GetBool("load-cluster-specs") {
-		clusterKinds, err := LoadFromCluster(ctx, client, vp.GetStringSlice("selector"), vp.GetString("namespace"))
+		clusterKinds, err := loadFromCluster(ctx, client, vp.GetStringSlice("selector"), vp.GetString("namespace"), preservePreflightReferences)
 		if err != nil {
 			if kinds.IsEmpty() {
 				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
@@ -275,6 +283,10 @@ func downloadFromHttpURL(ctx context.Context, url string, headers map[string]str
 // to list & read secrets and configmaps from all namespaces, we will fallback to trying each
 // namespace individually, and eventually default to the configured kubeconfig namespace.
 func LoadFromCluster(ctx context.Context, client kubernetes.Interface, selectors []string, ns string) (*loader.TroubleshootKinds, error) {
+	return loadFromCluster(ctx, client, selectors, ns, false)
+}
+
+func loadFromCluster(ctx context.Context, client kubernetes.Interface, selectors []string, ns string, preservePreflightReferences bool) (*loader.TroubleshootKinds, error) {
 	klog.V(1).Infof("Load troubleshoot specs from the cluster using selectors: %v", selectors)
 
 	if reflect.DeepEqual(selectors, []string{"troubleshoot.sh/kind=support-bundle"}) {
@@ -367,17 +379,27 @@ func LoadFromCluster(ctx context.Context, client kubernetes.Interface, selectors
 
 	// Load troubleshoot specs from the raw specs
 	return loader.LoadSpecs(ctx, loader.LoadOptions{
-		RawSpecs:  rawSpecs,
-		Client:    client,
-		Namespace: ns,
+		RawSpecs:                    rawSpecs,
+		Client:                      client,
+		Namespace:                   ns,
+		PreservePreflightReferences: preservePreflightReferences,
 	})
 }
 
 // LoadAdditionalSpecFromURIs loads additional specs from the URIs provided in the kinds.
 // This function will modify kinds in place.
 func LoadAdditionalSpecFromURIs(ctx context.Context, kinds *loader.TroubleshootKinds) {
+	loadAdditionalSpecFromURIs(ctx, kinds, false)
+}
 
-	obj := reflect.ValueOf(*kinds)
+func LoadAdditionalPreflightSpecFromURIs(ctx context.Context, kinds *loader.TroubleshootKinds) {
+	loadAdditionalSpecFromURIs(ctx, kinds, true)
+}
+
+func loadAdditionalSpecFromURIs(ctx context.Context, kinds *loader.TroubleshootKinds, preservePreflightReferences bool) {
+
+	obj := reflect.ValueOf(kinds).Elem()
+	versionChanges := loader.NewTroubleshootKinds()
 
 	// iterate over all fields of the TroubleshootKinds
 	// e.g. SupportBundlesV1Beta2, PreflightsV1Beta2, etc.
@@ -386,12 +408,16 @@ func LoadAdditionalSpecFromURIs(ctx context.Context, kinds *loader.TroubleshootK
 		if field.Kind() != reflect.Slice {
 			continue
 		}
+		if field.Len() == 0 {
+			continue
+		}
+		retained := reflect.MakeSlice(field.Type(), 0, field.Len())
 
 		// look at each spec in the slice
 		// e.g. each spec in []PreflightsV1Beta2
 		for count := 0; count < field.Len(); count++ {
 			currentSpec := field.Index(count)
-			specName := currentSpec.Type().Name()
+			retained = reflect.Append(retained, currentSpec)
 
 			// check if .Spec.Uri exists
 			specField := currentSpec.FieldByName("Spec")
@@ -415,26 +441,41 @@ func LoadAdditionalSpecFromURIs(ctx context.Context, kinds *loader.TroubleshootK
 			}
 
 			// load spec from raw spec
-			uriKinds, err := loader.LoadSpecs(ctx, loader.LoadOptions{RawSpec: string(rawSpec)})
+			uriKinds, err := loader.LoadSpecs(ctx, loader.LoadOptions{
+				RawSpec:                     string(rawSpec),
+				PreservePreflightReferences: preservePreflightReferences,
+			})
 			if err != nil {
 				klog.Warningf("failed to load spec from URI %q: %v", uri, err)
 				continue
 			}
 
-			// replace original spec with the loaded spec from URI
-			newSpec := getFirstSpecOf(uriKinds, specName)
-			if !newSpec.IsValid() {
-				klog.Warningf("failed to read spec of type %s in URI %s", specName, uri)
+			// A URI can replace a v1beta2 placeholder with a preflight that
+			// needs v1beta3. Select the first preflight regardless of API version.
+			switch {
+			case field.Type() == reflect.TypeOf(kinds.PreflightsV1Beta2) && uriKinds.FirstPreflightUsesReferences():
+				versionChanges.PreflightsV1Beta3 = append(versionChanges.PreflightsV1Beta3, uriKinds.PreflightsV1Beta3[0])
+			case field.Type() == reflect.TypeOf(kinds.PreflightsV1Beta3) && !uriKinds.FirstPreflightUsesReferences() && len(uriKinds.PreflightsV1Beta2) > 0:
+				versionChanges.PreflightsV1Beta2 = append(versionChanges.PreflightsV1Beta2, uriKinds.PreflightsV1Beta2[0])
+			default:
+				newSpec := getFirstSpecOf(uriKinds, currentSpec.Type())
+				if newSpec.IsValid() {
+					retained.Index(retained.Len() - 1).Set(newSpec)
+				} else {
+					klog.Warningf("failed to read spec of type %s in URI %s", currentSpec.Type().Name(), uri)
+				}
 				continue
 			}
-			currentSpec.Set(newSpec)
+			retained = retained.Slice(0, retained.Len()-1)
 		}
+		field.Set(retained)
 	}
+	kinds.Add(versionChanges)
 }
 
-// dynamically get spec from kinds of given name
+// dynamically get spec from kinds of the given type
 // return first element of the spec slice
-func getFirstSpecOf(kinds *loader.TroubleshootKinds, name string) reflect.Value {
+func getFirstSpecOf(kinds *loader.TroubleshootKinds, specType reflect.Type) reflect.Value {
 	obj := reflect.ValueOf(*kinds)
 	for i := 0; i < obj.NumField(); i++ {
 		field := obj.Field(i)
@@ -442,7 +483,7 @@ func getFirstSpecOf(kinds *loader.TroubleshootKinds, name string) reflect.Value 
 			continue
 		}
 		if field.Len() > 0 {
-			if field.Index(0).Type().Name() == name {
+			if field.Index(0).Type() == specType {
 				// return first element
 				return field.Index(0)
 			}

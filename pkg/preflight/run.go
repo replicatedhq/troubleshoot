@@ -81,6 +81,10 @@ func RunPreflights(interactive bool, output string, format string, args []string
 		fmt.Printf("%s", out)
 		return nil
 	}
+	referenceResults, err := resolveReferencedPreflights(ctx, specs)
+	if err != nil {
+		return types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
+	}
 
 	var collectResults []CollectResult
 	var uploadCollectResults []CollectResult
@@ -184,6 +188,7 @@ func RunPreflights(interactive bool, output string, format string, args []string
 	if err != nil {
 		return errors.Wrap(err, "failed to analyze support bundle")
 	}
+	analyzeResults = append(analyzeResults, referenceResults...)
 	err = saveAnalysisResultsToBundle(collectorResults, analyzeResults, bundlePath)
 	if err != nil {
 		return errors.Wrap(err, "failed to save analysis results to bundle")
