@@ -7,8 +7,8 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
-	"strings"
 
 	getter "github.com/hashicorp/go-getter"
 	"github.com/pkg/errors"
@@ -159,13 +159,31 @@ func downloadTroubleshootBundle(bundleURL string, destDir string) error {
 }
 
 func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
-	// TODO: Move to separate package e.g support bundle package, or sbutils
-	// if there are cyclic dependencies
 	gzReader, err := gzip.NewReader(reader)
 	if err != nil {
 		return errors.Wrap(err, "failed to create gzip reader")
 	}
+	defer gzReader.Close()
 
+	destDir, err = filepath.Abs(destDir)
+	if err != nil {
+		return errors.Wrap(err, "failed to resolve extraction directory")
+	}
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return errors.Wrap(err, "failed to create extraction directory")
+	}
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return errors.Wrap(err, "failed to open extraction directory")
+	}
+	defer root.Close()
+
+	type alias struct {
+		name   string
+		target string
+	}
+	var aliases []alias
+	writtenFiles := make(map[string]struct{})
 	tarReader := tar.NewReader(gzReader)
 	for {
 		header, err := tarReader.Next()
@@ -176,54 +194,79 @@ func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
 			return errors.Wrap(err, "failed to read header from tar")
 		}
 
-		// Guard against path traversal (zip-slip): make sure the resolved
-		// path stays within destDir before we create anything on disk.
-		cleanDest := filepath.Clean(destDir)
-		destFileName := filepath.Join(destDir, header.Name)
-		if destFileName != cleanDest && !strings.HasPrefix(destFileName, cleanDest+string(os.PathSeparator)) {
-			return errors.Errorf("tar entry %q resolves outside of destination directory", header.Name)
+		name, err := filepath.Localize(path.Clean(header.Name))
+		if err != nil {
+			return errors.Wrapf(err, "tar entry %q is not a local path", header.Name)
 		}
 
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(destFileName, os.FileMode(header.Mode)); err != nil {
-				return errors.Wrap(err, "failed to mkdir")
+			if err := root.MkdirAll(name, header.FileInfo().Mode().Perm()); err != nil {
+				return errors.Wrapf(err, "failed to create directory %q", header.Name)
 			}
 		case tar.TypeReg:
-			dirName := filepath.Dir(destFileName)
-			if err := os.MkdirAll(dirName, 0755); err != nil {
-				return errors.Wrapf(err, "failed to mkdir for file %s", header.Name)
+			if err := extractBundleFile(root, name, header.FileInfo().Mode().Perm(), tarReader); err != nil {
+				return errors.Wrapf(err, "failed to extract file %q", header.Name)
 			}
-
-			file, err := os.OpenFile(destFileName, os.O_RDWR|os.O_CREATE, os.FileMode(header.Mode))
-			if err != nil {
-				return errors.Wrap(err, "failed to open tar file")
-			}
-			_, err = io.Copy(file, tarReader)
-			file.Close()
-			if err != nil {
-				return errors.Wrap(err, "failed to extract file")
-			}
+			writtenFiles[name] = struct{}{}
 		case tar.TypeSymlink:
-			dirName := filepath.Dir(destFileName)
-			if err := os.MkdirAll(dirName, 0755); err != nil {
-				return errors.Wrapf(err, "failed to mkdir for symlink %s", header.Name)
-			}
-
-			// Symlink targets should be absolute paths after extraction
-			// for other parts of the code to work correctly e.g redaction, CollectorResult
-			targetPath := filepath.Join(filepath.Dir(destFileName), header.Linkname)
-			if targetPath != cleanDest && !strings.HasPrefix(targetPath, cleanDest+string(os.PathSeparator)) {
-				return errors.Errorf("symlink %q target resolves outside of destination directory", header.Name)
-			}
-			err = os.Symlink(targetPath, destFileName)
+			target, err := bundleAliasTarget(header.Name, header.Linkname)
 			if err != nil {
-				return errors.Wrap(err, "failed to create symlink")
+				return errors.Wrapf(err, "invalid symlink target for %q", header.Name)
 			}
+			aliases = append(aliases, alias{name, target})
+		}
+	}
+
+	// Create aliases only after all regular files have been written. Bundles can
+	// list a link before its target, and that link must never be used for writes.
+	for _, link := range aliases {
+		if _, ok := writtenFiles[link.target]; !ok {
+			return errors.Errorf("symlink %q must target a regular file in the archive", link.name)
+		}
+		info, err := root.Lstat(link.target)
+		if err != nil {
+			return errors.Wrapf(err, "failed to check symlink target for %q", link.name)
+		}
+		if !info.Mode().IsRegular() {
+			return errors.Errorf("symlink %q must target a regular file", link.name)
+		}
+	}
+	for _, link := range aliases {
+		if err := root.MkdirAll(filepath.Dir(link.name), 0755); err != nil {
+			return errors.Wrapf(err, "failed to create parent directory for symlink %q", link.name)
+		}
+		// Redaction uses absolute targets. The archive writer converts them
+		// back to relative targets when repacking the bundle.
+		if err := root.Symlink(filepath.Join(destDir, link.target), link.name); err != nil {
+			return errors.Wrapf(err, "failed to create symlink %q", link.name)
 		}
 	}
 
 	return nil
+}
+
+func extractBundleFile(root *os.Root, name string, mode os.FileMode, reader io.Reader) error {
+	if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
+		return err
+	}
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, reader)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
+}
+
+func bundleAliasTarget(name, target string) (string, error) {
+	if target == "" || path.IsAbs(target) || filepath.VolumeName(filepath.FromSlash(target)) != "" {
+		return "", errors.New("target must be a relative archive path")
+	}
+	return filepath.Localize(path.Join(path.Dir(name), target))
 }
 
 func parseAnalyzers(spec string) ([]*troubleshootv1beta2.Analyze, []*troubleshootv1beta2.HostAnalyze, error) {
