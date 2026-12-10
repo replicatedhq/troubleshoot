@@ -1,0 +1,23 @@
+pkg/analyze/download.go
+  s_1666be699b84a8::t_3dbc0a7af504d9 10,166,168-186,197-199,204-205,208-209,211,213,215,217-242,249-270
+  s_1666be699b84a8::t_987a613d18c561 271
+pkg/analyze/download_test.go
+  s_1666be699b84a8::t_e5329e14bcfb35 12,173-201
+  s_1666be699b84a8::t_3dbc0a7af504d9 158-172,202-216
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a235a8871e2b3811ac46e09d455703675eb8c3c3",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
