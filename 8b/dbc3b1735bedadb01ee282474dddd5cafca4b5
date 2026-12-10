@@ -1,0 +1,30 @@
+pkg/loader/loader.go
+  s_1666be699b84a8::t_4f3dfbd266d2a3 5,264,299-305,348-355
+  s_1666be699b84a8::t_b82bd3a7ea00b8 356-357
+internal/specs/specs_test.go
+  s_1666be699b84a8::t_a78fba2a100de2 12,18,309,346-350,358-359,364-365,367-371,375-417
+  s_1666be699b84a8::t_6ba232416ff132 418
+pkg/loader/loader_v1beta3_test.go
+  s_1666be699b84a8::t_a78fba2a100de2 4,9-10,16,19-62
+  s_1666be699b84a8::t_842d6a3345cc4a 63
+pkg/preflight/resolve_references_test.go
+  s_1666be699b84a8::t_a78fba2a100de2 215-244
+internal/specs/specs.go
+  s_1666be699b84a8::t_4f3dfbd266d2a3 234,286-289,382-385
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8bdbc3b1735bedadb01ee282474dddd5cafca4b5",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
