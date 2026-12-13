@@ -276,6 +276,37 @@ func TestAnalyzeVelero_Backups(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "1 backup and 1 PartiallyFailed",
+			args: args{
+				backups: []*velerov1.Backup{
+					{
+						ObjectMeta: metav1.ObjectMeta{
+							Name:      "nightly-backup",
+							Namespace: "velero",
+						},
+						Spec: velerov1.BackupSpec{
+							IncludedNamespaces: []string{"default"},
+						},
+						Status: velerov1.BackupStatus{
+							Phase: velerov1.BackupPhasePartiallyFailed,
+						},
+					},
+				},
+			},
+			want: []*AnalyzeResult{
+				{
+					Title:   "Backup nightly-backup",
+					Message: "Backup nightly-backup phase is PartiallyFailed",
+					IsFail:  true,
+				},
+				{
+					Title:   "Velero Backups",
+					Message: "Found 1 backups",
+					IsPass:  true,
+				},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
