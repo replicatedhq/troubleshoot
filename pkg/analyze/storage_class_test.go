@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
@@ -61,6 +62,7 @@ func TestAnalyzeStorageClass(t *testing.T) {
 			analyzer: &troubleshootv1beta2.StorageClass{Outcomes: outcomes},
 			storageClassList: &storagev1.StorageClassList{
 				Items: []storagev1.StorageClass{
+					// No annotations at all: must not count as the default.
 					{ObjectMeta: metav1.ObjectMeta{Name: "standard"}},
 					{
 						ObjectMeta: metav1.ObjectMeta{
@@ -87,7 +89,10 @@ func TestAnalyzeStorageClass(t *testing.T) {
 			b, err := json.Marshal(tt.storageClassList)
 			require.NoError(t, err)
 
-			getFile := func(_ string) ([]byte, error) {
+			getFile := func(path string) ([]byte, error) {
+				if path != "cluster-resources/storage-classes.json" {
+					return nil, fmt.Errorf("unexpected file %q", path)
+				}
 				return b, nil
 			}
 
