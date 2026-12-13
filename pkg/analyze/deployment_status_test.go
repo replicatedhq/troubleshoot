@@ -185,6 +185,50 @@ func Test_deploymentStatus(t *testing.T) {
 			},
 		},
 		{
+			// kotsadm-web has 2 replicas but only 1 is ready: the outcome
+			// must be judged on ready replicas, not on pods that exist.
+			name: "1/2 ready, pass when >= 2, fail otherwise",
+			analyzer: troubleshootv1beta2.DeploymentStatus{
+				Outcomes: []*troubleshootv1beta2.Outcome{
+					{
+						Fail: &troubleshootv1beta2.SingleOutcome{
+							When:    "absent",
+							Message: "fail",
+						},
+					},
+					{
+						Pass: &troubleshootv1beta2.SingleOutcome{
+							When:    ">= 2",
+							Message: "pass",
+						},
+					},
+					{
+						Fail: &troubleshootv1beta2.SingleOutcome{
+							Message: "fail",
+						},
+					},
+				},
+				Namespace: "default",
+				Name:      "kotsadm-web",
+			},
+			expectResult: []*AnalyzeResult{
+				{
+					IsPass:  false,
+					IsWarn:  false,
+					IsFail:  true,
+					Title:   "kotsadm-web Status",
+					Message: "fail",
+					IconKey: "kubernetes_deployment_status",
+					IconURI: "https://troubleshoot.sh/images/analyzer-icons/deployment-status.svg?w=17&h=17",
+				},
+			},
+			files: map[string][]byte{
+				"cluster-resources/deployments/default.json":     []byte(defaultDeployments),
+				"cluster-resources/deployments/monitoring.json":  []byte(monitoringDeployments),
+				"cluster-resources/deployments/kube-system.json": []byte(kubeSystemDeployments),
+			},
+		},
+		{
 			name: "multiple namespaces, 2/3",
 			analyzer: troubleshootv1beta2.DeploymentStatus{
 				Namespaces: []string{"default", "monitoring"},
