@@ -58,8 +58,8 @@ type LoadOptions struct {
 	// PreflightsOnly loads application preflights into PreflightDocuments
 	// and host preflights into HostPreflightsV1Beta2. Database references
 	// remain unresolved until execution. If a v1beta3 Preflight fails to
-	// decode and no preflight loads, the loader returns a spec error even
-	// in non-strict mode.
+	// convert or decode and no preflight loads, the loader returns a spec
+	// error even in non-strict mode.
 	PreflightsOnly bool
 }
 
@@ -292,46 +292,22 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 			// v1beta3->v1beta2 conversion path below to preserve prior behavior.
 		}
 
-		// Handle v1beta2 and v1beta1 specs
-		converted, err := docrewrite.ConvertToV1Beta2([]byte(doc))
+		v3Preflight := l.preflightsOnly && parsed.APIVersion == constants.Troubleshootv1beta3Kind && parsed.Kind == "Preflight"
+		obj, err := l.decodeSpec([]byte(doc), v3Preflight)
 		if err != nil {
-			if !l.strict {
-				continue
+			if v3Preflight {
+				err = describePreflightDecodeError(index+1, err)
 			}
-			return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES,
-				errors.Wrapf(err, "failed to convert doc to troubleshoot.sh/v1beta2 kind: '\n%s'", doc),
-			)
-		}
-
-		obj, _, err := decoder.Decode([]byte(converted), nil, nil)
-		if err != nil {
-			if l.preflightsOnly && parsed.APIVersion == constants.Troubleshootv1beta3Kind && parsed.Kind == "Preflight" {
-				// Preserve the typed form for fields that the v1beta2 schema cannot
-				// represent. No referenced values are read while loading specs.
-				typed, _, err := decoder.Decode([]byte(doc), nil, nil)
-				preflight, ok := typed.(*troubleshootv1beta3.Preflight)
-				if err != nil || !ok {
-					diagnostic := describePreflightDecodeError(index+1, err)
-					if l.strict {
-						return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, diagnostic)
-					}
-					if firstPreflightDecodeErr == nil {
-						firstPreflightDecodeErr = diagnostic
-					}
-					klog.Warningf("Skipping %s", diagnostic)
-					continue
+			if l.strict {
+				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
+			}
+			if v3Preflight {
+				if firstPreflightDecodeErr == nil {
+					firstPreflightDecodeErr = err
 				}
-				preflight.Spec.Collectors = nonNilItems(preflight.Spec.Collectors)
-				preflight.Spec.Analyzers = nonNilItems(preflight.Spec.Analyzers)
-				kinds.PreflightDocuments = append(kinds.PreflightDocuments, PreflightDocument{V1Beta3: preflight})
-				continue
+				klog.Warningf("Skipping %s", err)
 			}
-			if !l.strict {
-				continue
-			}
-			return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES,
-				errors.Wrapf(err, "failed to decode '%s'", converted),
-			)
+			continue
 		}
 
 		switch spec := obj.(type) {
@@ -343,6 +319,10 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 			kinds.HostCollectorsV1Beta2 = append(kinds.HostCollectorsV1Beta2, *spec)
 		case *troubleshootv1beta2.HostPreflight:
 			kinds.HostPreflightsV1Beta2 = append(kinds.HostPreflightsV1Beta2, *spec)
+		case *troubleshootv1beta3.Preflight:
+			spec.Spec.Collectors = nonNilItems(spec.Spec.Collectors)
+			spec.Spec.Analyzers = nonNilItems(spec.Spec.Analyzers)
+			kinds.PreflightDocuments = append(kinds.PreflightDocuments, PreflightDocument{V1Beta3: spec})
 		case *troubleshootv1beta2.Preflight:
 			if l.preflightsOnly {
 				spec.Spec.Collectors = nonNilItems(spec.Spec.Collectors)
@@ -373,6 +353,39 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 	return kinds, nil
 }
 
+// Try the compatible v1beta2 form first. Only retry a v1beta3 preflight
+// when the older schema cannot represent its fields. Conversion failures
+// and typed decode failures both go through the caller's error policy.
+func (l *specLoader) decodeSpec(doc []byte, v3Preflight bool) (runtime.Object, error) {
+	converted, err := docrewrite.ConvertToV1Beta2(doc)
+	if err != nil {
+		if l.strict && !v3Preflight {
+			err = errors.Wrapf(err, "failed to convert doc to troubleshoot.sh/v1beta2 kind: '\n%s'", doc)
+		}
+		return nil, err
+	}
+	obj, _, err := decoder.Decode(converted, nil, nil)
+	if err == nil {
+		return obj, nil
+	}
+	if !v3Preflight {
+		if l.strict {
+			err = errors.Wrapf(err, "failed to decode '%s'", converted)
+		}
+		return nil, err
+	}
+
+	// Preserve references for execution without looking up their values.
+	typed, _, err := decoder.Decode(doc, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := typed.(*troubleshootv1beta3.Preflight); !ok {
+		return nil, errors.Errorf("expected v1beta3 Preflight, got %T", typed)
+	}
+	return typed, nil
+}
+
 // A conditional template can leave a null list entry. Skip these before
 // validation and collection, which expect concrete checks.
 func nonNilItems[T any](items []*T) []*T {
@@ -386,7 +399,7 @@ func describePreflightDecodeError(document int, err error) error {
 	if errors.As(err, &typeError) && typeError.Field != "" {
 		return errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: check the type of %q", document, typeError.Field)
 	}
-	return errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: check the rendered field names and types", document)
+	return errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: check apiVersion and the rendered field names and types", document)
 }
 
 // loadV1Beta3Spec handles loading and resolving v1beta3 specs

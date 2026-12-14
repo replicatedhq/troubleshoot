@@ -16,6 +16,16 @@ import (
 	"k8s.io/klog/v2"
 )
 
+func captureLoaderWarnings(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	state := klog.CaptureState()
+	t.Cleanup(state.Restore)
+	var warnings bytes.Buffer
+	klog.LogToStderr(false)
+	klog.SetOutput(&warnings)
+	return &warnings
+}
+
 func TestLoadSpecsMalformedV1Beta3PreflightPreservesNonStrictBehavior(t *testing.T) {
 	const credential = "fixture-password-must-not-be-logged"
 	const malformed = `apiVersion: troubleshoot.sh/v1beta3
@@ -35,11 +45,7 @@ kind: Preflight
 metadata:
   name: unrelated-preflight
 `
-	state := klog.CaptureState()
-	t.Cleanup(state.Restore)
-	var warnings bytes.Buffer
-	klog.LogToStderr(false)
-	klog.SetOutput(&warnings)
+	warnings := captureLoaderWarnings(t)
 
 	opts := LoadOptions{RawSpec: input, PreflightsOnly: true}
 	kinds, err := LoadSpecs(context.Background(), opts)
@@ -70,6 +76,54 @@ metadata:
 			require.NotContains(t, err.Error(), credential)
 		})
 	}
+}
+
+func TestLoadSpecsV1Beta3PreflightConversionFailure(t *testing.T) {
+	// The initial struct decode accepts apiVersion case-insensitively, but
+	// the version converter requires the exact map key.
+	const malformed = `apiVersion: troubleshoot.sh/v1beta2
+kind: SupportBundle
+---
+apiversion: troubleshoot.sh/v1beta3
+kind: Preflight
+spec:
+  collectors:
+    - postgres:
+        uri: postgres://fixture-password@database/app
+`
+	const mixed = malformed + `---
+apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+metadata:
+  name: valid
+`
+	for _, test := range []struct {
+		name   string
+		input  string
+		strict bool
+	}{
+		{name: "only preflight fails conversion", input: malformed},
+		{name: "strict even with a valid preflight", input: mixed, strict: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := LoadSpecs(context.Background(), LoadOptions{RawSpec: test.input, Strict: test.strict, PreflightsOnly: true})
+			var exitErr types.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			require.Equal(t, constants.EXIT_CODE_SPEC_ISSUES, exitErr.ExitStatus())
+			require.ErrorContains(t, err, "invalid v1beta3 Preflight in Troubleshoot document 2")
+			require.ErrorContains(t, err, "apiVersion")
+			require.NotContains(t, err.Error(), "fixture-password")
+		})
+	}
+
+	warnings := captureLoaderWarnings(t)
+	kinds, err := LoadSpecs(context.Background(), LoadOptions{RawSpec: mixed, PreflightsOnly: true})
+	require.NoError(t, err)
+	require.Len(t, kinds.PreflightDocuments, 1)
+	require.Equal(t, "valid", kinds.PreflightDocuments[0].V1Beta2.Name)
+	klog.Flush()
+	require.Contains(t, warnings.String(), "Skipping invalid v1beta3 Preflight in Troubleshoot document 2")
+	require.NotContains(t, warnings.String(), "fixture-password")
 }
 
 func TestLoadSpecs_V1Beta3WithSecretRef(t *testing.T) {
