@@ -68,6 +68,19 @@ func RunPreflights(interactive bool, output string, format string, args []string
 	}
 
 	warning := validatePreflight(specs)
+	// Never render a recovered URI as an empty literal, or let an empty
+	// sibling turn a malformed document into a successful no-op.
+	if viper.GetBool("dry-run") || warning != nil {
+		if specs.SkippedPreflights != nil {
+			return types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, specs.SkippedPreflights)
+		}
+		for _, doc := range specs.PreflightDocuments {
+			if doc.InvalidURI != nil {
+				return types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, doc.InvalidURI)
+			}
+		}
+	}
+
 	if warning != nil {
 		fmt.Println(warning.Warning())
 		return nil
@@ -84,6 +97,12 @@ func RunPreflights(interactive bool, output string, format string, args []string
 	appPreflights, referenceResults, err := resolveReferencedPreflights(ctx, specs)
 	if err != nil {
 		return types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
+	}
+
+	if specs.SkippedPreflights != nil {
+		referenceResults = append(referenceResults, &analyzer.AnalyzeResult{
+			IsFail: true, Title: "Skipped preflight", Message: specs.SkippedPreflights.Error(),
+		})
 	}
 
 	var collectResults []CollectResult

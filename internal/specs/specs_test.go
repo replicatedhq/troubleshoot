@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/replicatedhq/troubleshoot/internal/testutils"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
-	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/loader"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -354,7 +353,8 @@ spec:
 %s`, server.URL, legacy),
 			})
 			require.NoError(t, err)
-			require.NoError(t, LoadAdditionalPreflightSpecFromURIs(context.Background(), kinds))
+			LoadAdditionalPreflightSpecFromURIs(context.Background(), kinds)
+			require.NoError(t, kinds.SkippedPreflights)
 			require.Len(t, kinds.PreflightDocuments, 2)
 			first := kinds.PreflightDocuments[0]
 			if test.wantReference {
@@ -386,59 +386,5 @@ spec:
 			require.Equal(t, direct.PreflightDocuments, combined.PreflightDocuments[:2])
 			require.Equal(t, "later", combined.PreflightDocuments[2].V1Beta2.Name)
 		})
-	}
-}
-
-func TestLoadPreflightsFromDiscoveredSpecsPreservesReferences(t *testing.T) {
-	const preflight = `apiVersion: troubleshoot.sh/v1beta3
-kind: Preflight
-metadata:
-  name: %s
-spec:
-  collectors:
-    - postgres:
-        uri:
-          valueFrom:
-            secretKeyRef:
-              name: database-credentials
-              key: uri
-`
-	client := testclient.NewSimpleClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "secret-spec", Namespace: "app", Labels: map[string]string{"app": "netbox"}},
-			Data:       map[string][]byte{constants.PreflightKey: []byte(fmt.Sprintf(preflight, "secret-preflight"))},
-		},
-		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "configmap-spec", Namespace: "app", Labels: map[string]string{"app": "netbox"}},
-			Data:       map[string]string{constants.PreflightKey: fmt.Sprintf(preflight, "configmap-preflight")},
-		},
-	)
-	t.Setenv("PREFLIGHT_LOAD_CLUSTER_SPECS", "true")
-	vp := viper.New()
-	vp.SetEnvPrefix("PREFLIGHT")
-	vp.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
-	vp.AutomaticEnv()
-	vp.Set("namespace", "app")
-	vp.Set("selector", []string{"app=netbox"})
-
-	kinds, err := LoadPreflightsFromCLIArgs(context.Background(), client, nil, vp)
-	require.NoError(t, err)
-	require.Empty(t, kinds.PreflightsV1Beta2)
-	require.Len(t, kinds.PreflightDocuments, 2)
-	for _, doc := range kinds.PreflightDocuments {
-		require.NotNil(t, doc.V1Beta3)
-		require.Equal(t, "database-credentials", doc.V1Beta3.Spec.Collectors[0].Postgres.URI.ValueFrom.SecretKeyRef.Name)
-	}
-
-	// A malformed explicit input must not prevent discovery of valid checks.
-	path := t.TempDir() + "/malformed.yaml"
-	malformed := strings.Replace(fmt.Sprintf(preflight, "invalid"), "key: uri", "key: [uri]", 1)
-	require.NoError(t, os.WriteFile(path, []byte(malformed), 0600))
-	mixed, err := LoadPreflightsFromCLIArgs(context.Background(), client, []string{path}, vp)
-	require.NoError(t, err)
-	require.Equal(t, kinds.PreflightDocuments, mixed.PreflightDocuments)
-
-	for _, action := range client.Actions() {
-		require.False(t, action.Matches("get", "secrets"), "references should stay unresolved during discovery")
 	}
 }

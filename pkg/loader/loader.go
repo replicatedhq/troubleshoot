@@ -3,6 +3,7 @@ package loader
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -109,6 +110,7 @@ type TroubleshootKinds struct {
 	HostPreflightsV1Beta2   []troubleshootv1beta2.HostPreflight
 	PreflightsV1Beta2       []troubleshootv1beta2.Preflight
 	PreflightDocuments      []PreflightDocument
+	SkippedPreflights       error `json:"-" yaml:"-"` // Sanitized errors for checks skipped during loading.
 	RedactorsV1Beta2        []troubleshootv1beta2.Redactor
 	RemoteCollectorsV1Beta2 []troubleshootv1beta2.RemoteCollector
 	SupportBundlesV1Beta2   []troubleshootv1beta2.SupportBundle
@@ -118,8 +120,9 @@ type TroubleshootKinds struct {
 // one version is set. Keeping both versions in one list preserves which spec
 // supplies the name and the order of collectors when documents are combined.
 type PreflightDocument struct {
-	V1Beta2 *troubleshootv1beta2.Preflight
-	V1Beta3 *troubleshootv1beta3.Preflight
+	V1Beta2    *troubleshootv1beta2.Preflight
+	V1Beta3    *troubleshootv1beta3.Preflight
+	InvalidURI error // A malformed PostgreSQL URI was cleared for per-check reporting.
 }
 
 func (doc PreflightDocument) MarshalJSON() ([]byte, error) {
@@ -152,6 +155,7 @@ func (kinds *TroubleshootKinds) Add(other *TroubleshootKinds) {
 	kinds.HostPreflightsV1Beta2 = append(kinds.HostPreflightsV1Beta2, other.HostPreflightsV1Beta2...)
 	kinds.PreflightsV1Beta2 = append(kinds.PreflightsV1Beta2, other.PreflightsV1Beta2...)
 	kinds.PreflightDocuments = append(kinds.PreflightDocuments, other.PreflightDocuments...)
+	kinds.SkippedPreflights = stderrors.Join(kinds.SkippedPreflights, other.SkippedPreflights)
 	kinds.RedactorsV1Beta2 = append(kinds.RedactorsV1Beta2, other.RedactorsV1Beta2...)
 	kinds.RemoteCollectorsV1Beta2 = append(kinds.RemoteCollectorsV1Beta2, other.RemoteCollectorsV1Beta2...)
 	kinds.SupportBundlesV1Beta2 = append(kinds.SupportBundlesV1Beta2, other.SupportBundlesV1Beta2...)
@@ -267,7 +271,6 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 
 func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, error) {
 	kinds := NewTroubleshootKinds()
-	var firstPreflightDecodeErr error
 
 	for index, doc := range splitdocs {
 		// Check if this is a v1beta3 spec
@@ -293,16 +296,39 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 		}
 
 		v3Preflight := l.preflightsOnly && parsed.APIVersion == constants.Troubleshootv1beta3Kind && parsed.Kind == "Preflight"
-		obj, err := l.decodeSpec([]byte(doc), index+1, v3Preflight)
+		converted, err := docrewrite.ConvertToV1Beta2([]byte(doc))
+		var obj runtime.Object
+		var invalidURI error
 		if err != nil {
+			if v3Preflight {
+				err = errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: cannot convert to v1beta2, check the spelling and case of apiVersion and the rendered YAML", index+1)
+			} else if l.strict {
+				err = errors.Wrapf(err, "failed to convert doc to troubleshoot.sh/v1beta2 kind: '\n%s'", doc)
+			}
+		} else {
+			obj, _, err = decoder.Decode(converted, nil, nil)
+			// Preserve the legacy path for scalar-only preflights. Decode
+			// references without looking up their values until execution.
+			if err != nil && v3Preflight {
+				obj, _, err = decoder.Decode([]byte(doc), nil, nil)
+				if err != nil {
+					err = describePreflightDecodeError(index+1, err)
+				}
+			} else if err != nil && l.strict {
+				err = errors.Wrapf(err, "failed to decode '%s'", converted)
+			}
+		}
+		if err != nil && !l.strict && v3Preflight && converted != nil {
+			if recovered := recoverPostgresURIs(doc); recovered != nil {
+				obj, invalidURI, err = recovered, err, nil
+			}
+		}
+		if err != nil {
+			if v3Preflight {
+				kinds.SkippedPreflights = stderrors.Join(kinds.SkippedPreflights, err)
+			}
 			if l.strict {
 				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
-			}
-			if v3Preflight {
-				if firstPreflightDecodeErr == nil {
-					firstPreflightDecodeErr = err
-				}
-				klog.Warningf("Skipping %s", err)
 			}
 			continue
 		}
@@ -319,7 +345,7 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 		case *troubleshootv1beta3.Preflight:
 			spec.Spec.Collectors = nonNilItems(spec.Spec.Collectors)
 			spec.Spec.Analyzers = nonNilItems(spec.Spec.Analyzers)
-			kinds.PreflightDocuments = append(kinds.PreflightDocuments, PreflightDocument{V1Beta3: spec})
+			kinds.PreflightDocuments = append(kinds.PreflightDocuments, PreflightDocument{V1Beta3: spec, InvalidURI: invalidURI})
 		case *troubleshootv1beta2.Preflight:
 			if l.preflightsOnly {
 				spec.Spec.Collectors = nonNilItems(spec.Spec.Collectors)
@@ -341,8 +367,8 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 
 	// Let unrelated preflights run, but don't turn a malformed preflight
 	// into a successful run with no checks.
-	if firstPreflightDecodeErr != nil && kinds.IsEmpty() {
-		return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, firstPreflightDecodeErr)
+	if kinds.SkippedPreflights != nil && kinds.IsEmpty() {
+		return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, kinds.SkippedPreflights)
 	}
 
 	klog.V(2).Infof("Loaded %d troubleshoot specs successfully", kinds.Len())
@@ -350,38 +376,34 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 	return kinds, nil
 }
 
-// Try the compatible v1beta2 form first. Only retry a v1beta3 preflight
-// when the older schema cannot represent its fields. Conversion failures
-// and typed decode failures both go through the caller's error policy.
-func (l *specLoader) decodeSpec(doc []byte, document int, v3Preflight bool) (runtime.Object, error) {
-	converted, err := docrewrite.ConvertToV1Beta2(doc)
-	if err != nil {
-		if v3Preflight {
-			// The converter's error and the document can contain credentials.
-			return nil, errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: cannot convert to v1beta2, check the spelling and case of apiVersion and the rendered YAML", document)
+// Retry only when clearing malformed PostgreSQL URIs makes the whole
+// document valid. The empty URI follows the normal per-check failure path.
+func recoverPostgresURIs(doc string) *troubleshootv1beta3.Preflight {
+	var raw map[string]any
+	if yaml.Unmarshal([]byte(doc), &raw) != nil {
+		return nil
+	}
+	spec, _ := raw["spec"].(map[string]any)
+	collectors, _ := spec["collectors"].([]any)
+	changed := false
+	for _, item := range collectors {
+		collector, _ := item.(map[string]any)
+		pg, _ := collector["postgres"].(map[string]any)
+		data, err := json.Marshal(pg["uri"])
+		if err == nil && json.Unmarshal(data, &troubleshootv1beta3.StringOrValueFrom{}) != nil {
+			pg["uri"] = ""
+			changed = true
 		}
-		if l.strict {
-			err = errors.Wrapf(err, "failed to convert doc to troubleshoot.sh/v1beta2 kind: '\n%s'", doc)
-		}
-		return nil, err
 	}
-	obj, _, err := decoder.Decode(converted, nil, nil)
-	if err == nil {
-		return obj, nil
+	if !changed {
+		return nil
 	}
-	if !v3Preflight {
-		if l.strict {
-			err = errors.Wrapf(err, "failed to decode '%s'", converted)
-		}
-		return nil, err
+	data, err := json.Marshal(raw)
+	var recovered troubleshootv1beta3.Preflight
+	if err != nil || json.Unmarshal(data, &recovered) != nil {
+		return nil
 	}
-
-	// Preserve references for execution without looking up their values.
-	typed, _, err := decoder.Decode(doc, nil, nil)
-	if _, ok := typed.(*troubleshootv1beta3.Preflight); err != nil || !ok {
-		return nil, describePreflightDecodeError(document, err)
-	}
-	return typed, nil
+	return &recovered
 }
 
 // A conditional template can leave a null list entry. Skip these before

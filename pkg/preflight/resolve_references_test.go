@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -79,7 +80,8 @@ func TestReferencedPreflightKeepsSecretUnresolvedUntilExecution(t *testing.T) {
 		Data:       map[string][]byte{"uri": []byte(connectionURI)},
 	})
 	path := filepath.Join(t.TempDir(), "preflight.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(referencePreflight), 0600))
+	wrapped := "apiVersion: v1\nkind: Secret\nstringData:\n  preflight.yaml: |\n    " + strings.ReplaceAll(referencePreflight, "\n", "\n    ")
+	require.NoError(t, os.WriteFile(path, []byte(wrapped), 0600))
 	kinds, err := specs.LoadPreflightsFromCLIArgs(ctx, client, []string{path}, viper.New())
 	require.NoError(t, err)
 	require.Len(t, kinds.PreflightDocuments, 1)
@@ -91,14 +93,15 @@ func TestReferencedPreflightKeepsSecretUnresolvedUntilExecution(t *testing.T) {
 	require.Contains(t, dryRun, "secretKeyRef:")
 	require.NotContains(t, dryRun, "fixture-secret")
 
-	prepared, err := resolvePreflightReferences(ctx, *kinds.PreflightDocuments[0].V1Beta3, client, "current")
+	resolvedSpecs, failures, err := resolvePreflightDocuments(ctx, kinds.PreflightDocuments, client, "current")
 	require.NoError(t, err)
-	resolvedSpecs, failures := applyReferenceFailures([]resolvedPreflight{prepared})
 	require.Len(t, resolvedSpecs, 1)
 	resolved := resolvedSpecs[0]
 	require.Empty(t, failures)
 	require.Len(t, resolved.Spec.Collectors, 3)
 	require.Equal(t, connectionURI, resolved.Spec.Collectors[0].Postgres.URI)
+	require.Len(t, resolved.Spec.Analyzers, 2)
+	require.Equal(t, resolved.Spec.Collectors[0].Postgres.CollectorName, resolved.Spec.Analyzers[0].Postgres.CollectorName)
 	require.Equal(t, "postgres://postgres.example.invalid/app", resolved.Spec.Collectors[1].Postgres.URI)
 	require.NotNil(t, resolved.Spec.Collectors[2].Data)
 	require.Len(t, client.Actions(), 1)
@@ -397,14 +400,15 @@ func TestExcludedLocalCollectorDoesNotMaskStrictReferenceFailure(t *testing.T) {
 }
 
 func TestMalformedPostgresReferenceReturnsSpecError(t *testing.T) {
-	spec := strings.Replace(referencePreflight, "key: uri", "key: [sensitive-fixture]", 1)
+	spec, _, _ := strings.Cut(referencePreflight, "    - postgres:\n        collectorName: literal-postgres")
+	spec = strings.Replace(spec, "key: uri", "key: [sensitive-fixture]", 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprint(w, spec)
 	}))
 	t.Cleanup(server.Close)
 	stub := "apiVersion: troubleshoot.sh/v1beta2\nkind: Preflight\nspec:\n  uri: " + server.URL + "\n"
 
-	for name, input := range map[string]string{"file": spec, "embedded URI": stub} {
+	for name, input := range map[string]string{"file": spec, "embedded URI": stub, "empty sibling": spec + "---\napiVersion: troubleshoot.sh/v1beta2\nkind: Preflight\n"} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "preflight.yaml")
 			require.NoError(t, os.WriteFile(path, []byte(input), 0600))
@@ -424,16 +428,30 @@ func TestMalformedPostgresReferenceReturnsSpecError(t *testing.T) {
 		kinds, err := readSpecs([]string{path})
 		require.NoError(t, err)
 		require.Nil(t, validatePreflight(kinds))
+		require.ErrorContains(t, kinds.SkippedPreflights, "secretKeyRef.key")
+		require.Equal(t, "application", kinds.PreflightDocuments[0].V1Beta3.Name)
 	})
 }
 
 func TestReferencedApplicationPreflightRunsFromStdin(t *testing.T) {
 	var credentialRequests atomic.Int32
+	var returnSecret atomic.Bool
+	fixture := strings.Replace(referencePreflight, `    - postgres:
+        collectorName: literal-postgres
+        uri: postgres://postgres.example.invalid/app
+`, "", 1)
+	malformed := strings.Replace(fixture, "key: uri", "key: [fixture-sensitive-password]", 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/preflight.yaml":
+			_, _ = fmt.Fprint(w, malformed)
 		case "/api/v1/namespaces/databases/secrets/postgres-credentials":
 			credentialRequests.Add(1)
+			if returnSecret.Load() {
+				_ = json.NewEncoder(w).Encode(corev1.Secret{Data: map[string][]byte{"uri": []byte("postgres://fixture-sensitive-password@localhost:bad-port/app")}})
+				return
+			}
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
 		case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
@@ -465,11 +483,7 @@ users:
     user: {}
 `), 0600))
 	t.Setenv("KUBECONFIG", kubeconfig)
-	fixture := strings.Replace(referencePreflight, `    - postgres:
-        collectorName: literal-postgres
-        uri: postgres://postgres.example.invalid/app
-`, "", 1)
-	fixture = strings.Replace(fixture, "  analyzers:\n", `---
+	split := strings.Replace(fixture, "  analyzers:\n", `---
 apiVersion: troubleshoot.sh/v1beta2
 kind: Preflight
 metadata:
@@ -477,26 +491,74 @@ metadata:
 spec:
   analyzers:
 `, 1)
-	path := filepath.Join(dir, "preflight.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(fixture), 0600))
-	stdin, err := os.Open(path)
-	require.NoError(t, err)
-	oldStdin := os.Stdin
-	os.Stdin = stdin
-	t.Cleanup(func() {
-		os.Stdin = oldStdin
-		_ = stdin.Close()
-	})
+	versionOnly := strings.Replace(fixture, "          - pass:", `          - fail:
+              when: version < 14.x
+              message: too old
+          - pass:`, 1)
+	explicit := strings.Replace(versionOnly, "          - pass:", `          - fail:
+              when: connected == false
+              message: connection failed
+          - pass:`, 1)
+	skipped := `apiVersion: troubleshoot.sh/v1beta3
+kind: Preflight
+spec:
+  collectors: [fixture-sensitive-password]
+---
+apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+spec:
+  collectors:
+    - data: {name: files, collectorName: sanity.txt, data: ready}
+  analyzers:
+` + fixture[strings.Index(fixture, "    - textAnalyze:"):]
+	stub := "apiVersion: troubleshoot.sh/v1beta2\nkind: Preflight\nspec:\n  uri: " + server.URL + "/preflight.yaml\n"
+	for _, tc := range []struct {
+		name, spec, want string
+		lookups          int32
+	}{
+		{"forbidden across documents", split, "permission", 1},
+		{"malformed URI from secret", versionOnly, "PostgreSQL version", 1},
+		{"explicit connection outcome", explicit, "connection failed", 1},
+		{"skipped document", skipped, "document 1", 0},
+		{"malformed reference", malformed, "uri.valueFrom", 0},
+		{"malformed remote reference without local checks", stub, "uri.valueFrom", 0},
+		{"malformed split reference", strings.Replace(split, "key: uri", "key: [fixture-sensitive-password]", 1), "uri.valueFrom", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			returnSecret.Store(tc.spec == versionOnly || tc.spec == explicit)
+			credentialRequests.Store(0)
+			path := filepath.Join(t.TempDir(), "preflight.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.spec), 0600))
+			stdin, err := os.Open(path)
+			require.NoError(t, err)
+			oldStdin := os.Stdin
+			os.Stdin = stdin
+			t.Cleanup(func() {
+				os.Stdin = oldStdin
+				_ = stdin.Close()
+			})
 
-	outputPath := filepath.Join(dir, "results.json")
-	err = RunPreflights(false, outputPath, "json", []string{"-"})
-	var exitErr types.ExitError
-	require.ErrorAs(t, err, &exitErr)
-	require.Equal(t, constants.EXIT_CODE_FAIL, exitErr.ExitStatus())
-	require.EqualValues(t, 1, credentialRequests.Load())
-	output, err := os.ReadFile(outputPath)
-	require.NoError(t, err)
-	require.Contains(t, string(output), `"title": "Unrelated check"`)
-	require.Contains(t, string(output), `"title": "Application PostgreSQL"`)
-	require.Contains(t, string(output), `"strict": true`)
+			outputPath := filepath.Join(t.TempDir(), "results.json")
+			err = RunPreflights(false, outputPath, "json", []string{"-"})
+			var exitErr types.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			require.Equal(t, constants.EXIT_CODE_FAIL, exitErr.ExitStatus())
+			require.Equal(t, tc.lookups, credentialRequests.Load())
+			output, err := os.ReadFile(outputPath)
+			require.NoError(t, err)
+			require.NotContains(t, string(output), "fixture-sensitive-password")
+			var results TextOutput
+			require.NoError(t, json.Unmarshal(output, &results))
+			require.Len(t, results.Pass, 1)
+			require.Equal(t, "Unrelated check", results.Pass[0].Title)
+			require.Len(t, results.Fail, 1)
+			if tc.spec == skipped {
+				require.Equal(t, "Skipped preflight", results.Fail[0].Title)
+			} else {
+				require.Equal(t, "Application PostgreSQL", results.Fail[0].Title)
+				require.True(t, results.Fail[0].Strict)
+			}
+			require.Contains(t, results.Fail[0].Message, tc.want)
+		})
+	}
 }

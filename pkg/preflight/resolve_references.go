@@ -131,27 +131,31 @@ func applyReferenceFailures(preflights []resolvedPreflight) ([]v2.Preflight, []*
 	var results []*analyzer.AnalyzeResult
 	for _, preflight := range preflights {
 		localFailures := make(map[databaseCheck][]*databaseReferenceFailure)
+		for _, c := range preflight.spec.Spec.Collectors {
+			// A usable local collector takes precedence over failures in other documents.
+			kind, db := databaseField(c.Postgres, c.Mysql, c.Mssql, c.Redis, c.ClickHouse)
+			if db != nil && !db.Exclude.BoolOrDefaultFalse() {
+				localFailures[newDatabaseCheck(kind, db.CollectorName)] = nil
+			}
+		}
 		for _, failure := range preflight.failures {
 			localFailures[failure.check] = append(localFailures[failure.check], failure)
 		}
-		localCollectors := make(map[databaseCheck]bool)
-		for _, collector := range preflight.spec.Spec.Collectors {
-			// An excluded alternative produces no data for a local analyzer.
-			if db, ok := v2.GetCollector(collector).(*v2.Database); ok && !db.Exclude.BoolOrDefaultFalse() {
-				localCollectors[getResolvedDatabaseCheck(collector)] = true
-			}
-		}
-
 		spec := preflight.spec
 		spec.Spec.Analyzers = nil
 		for _, checkSpec := range preflight.spec.Spec.Analyzers {
 			if checkSpec == nil {
 				continue
 			}
-			check := getDatabaseAnalyzerCheck(checkSpec)
-			failures := localFailures[check]
-			if len(failures) == 0 && spec.Spec.UploadResultsTo == "" && !localCollectors[check] {
-				failures = sharedFailures[check]
+			var failures []*databaseReferenceFailure
+			kind, db := databaseField(checkSpec.Postgres, checkSpec.Mysql, checkSpec.Mssql, checkSpec.Redis, checkSpec.ClickHouse)
+			if db != nil {
+				check := newDatabaseCheck(kind, db.CollectorName)
+				var local bool
+				failures, local = localFailures[check]
+				if !local && spec.Spec.UploadResultsTo == "" {
+					failures = sharedFailures[check]
+				}
 			}
 			if len(failures) == 0 {
 				spec.Spec.Analyzers = append(spec.Spec.Analyzers, checkSpec)
@@ -187,7 +191,7 @@ func applyReferenceFailures(preflights []resolvedPreflight) ([]v2.Preflight, []*
 }
 
 func resolvePreflightCollector(ctx context.Context, collector *v3.Collect, client kubernetes.Interface, namespace string) (*v2.Collect, databaseCheck, string) {
-	kind, database := getDatabaseCollector(collector)
+	kind, database := databaseField(collector.Postgres, collector.Mysql, collector.Mssql, collector.Redis, collector.ClickHouse)
 	var check databaseCheck
 	if database != nil {
 		check = newDatabaseCheck(kind, database.CollectorName)
@@ -205,61 +209,25 @@ func resolvePreflightCollector(ctx context.Context, collector *v3.Collect, clien
 	case err != nil:
 		return nil, check, "Cannot read a PostgreSQL database reference. Verify the referenced namespace, resource name, and key."
 	case kind == "postgres" && strings.TrimSpace(converted.Postgres.URI) == "":
-		return nil, check, "The PostgreSQL connection URI is empty. Set uri or check the Secret or ConfigMap key in uri.valueFrom."
+		return nil, check, "The PostgreSQL connection URI is empty or invalid. Set uri or check the Secret or ConfigMap key in uri.valueFrom."
 	}
 	return converted, check, ""
 }
 
-func getDatabaseCollector(collector *v3.Collect) (string, *v3.Database) {
+// Collectors and analyzers share the same database kinds and default names.
+func databaseField[T any](postgres, mysql, mssql, redis, clickhouse *T) (string, *T) {
 	switch {
-	case collector.Postgres != nil:
-		return "postgres", collector.Postgres
-	case collector.Mysql != nil:
-		return "mysql", collector.Mysql
-	case collector.Mssql != nil:
-		return "mssql", collector.Mssql
-	case collector.Redis != nil:
-		return "redis", collector.Redis
-	case collector.ClickHouse != nil:
-		return "clickhouse", collector.ClickHouse
+	case postgres != nil:
+		return "postgres", postgres
+	case mysql != nil:
+		return "mysql", mysql
+	case mssql != nil:
+		return "mssql", mssql
+	case redis != nil:
+		return "redis", redis
+	case clickhouse != nil:
+		return "clickhouse", clickhouse
 	default:
 		return "", nil
-	}
-}
-
-func getDatabaseAnalyzerCheck(spec *v2.Analyze) databaseCheck {
-	switch {
-	case spec.Postgres != nil:
-		return newDatabaseCheck("postgres", spec.Postgres.CollectorName)
-	case spec.Mysql != nil:
-		return newDatabaseCheck("mysql", spec.Mysql.CollectorName)
-	case spec.Mssql != nil:
-		return newDatabaseCheck("mssql", spec.Mssql.CollectorName)
-	case spec.Redis != nil:
-		return newDatabaseCheck("redis", spec.Redis.CollectorName)
-	case spec.ClickHouse != nil:
-		return newDatabaseCheck("clickhouse", spec.ClickHouse.CollectorName)
-	default:
-		return databaseCheck{}
-	}
-}
-
-func getResolvedDatabaseCheck(collector *v2.Collect) databaseCheck {
-	if collector == nil {
-		return databaseCheck{}
-	}
-	switch {
-	case collector.Postgres != nil:
-		return newDatabaseCheck("postgres", collector.Postgres.CollectorName)
-	case collector.Mysql != nil:
-		return newDatabaseCheck("mysql", collector.Mysql.CollectorName)
-	case collector.Mssql != nil:
-		return newDatabaseCheck("mssql", collector.Mssql.CollectorName)
-	case collector.Redis != nil:
-		return newDatabaseCheck("redis", collector.Redis.CollectorName)
-	case collector.ClickHouse != nil:
-		return newDatabaseCheck("clickhouse", collector.ClickHouse.CollectorName)
-	default:
-		return databaseCheck{}
 	}
 }

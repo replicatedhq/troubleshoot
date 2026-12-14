@@ -47,11 +47,8 @@ func readSpecs(args []string) (*loader.TroubleshootKinds, error) {
 		return nil, err
 	}
 
-	// Load additional specs from URIs
-	// only when no-uri flag is not set
-	var uriDecodeErr error
 	if !viper.GetBool("no-uri") {
-		uriDecodeErr = specs.LoadAdditionalPreflightSpecFromURIs(ctx, kinds)
+		specs.LoadAdditionalPreflightSpecFromURIs(ctx, kinds)
 	}
 
 	// Preserve the legacy concatenated dry run when every document can be
@@ -71,12 +68,6 @@ func readSpecs(args []string) (*loader.TroubleshootKinds, error) {
 	}
 	if hostSpec != nil {
 		kinds.HostPreflightsV1Beta2 = []troubleshootv1beta2.HostPreflight{*hostSpec}
-	}
-
-	// A URI stub can contain local fallback checks. If validation would
-	// otherwise skip the run, surface the malformed remote preflight.
-	if uriDecodeErr != nil && validatePreflight(kinds) != nil {
-		return nil, uriDecodeErr
 	}
 
 	return kinds, nil
