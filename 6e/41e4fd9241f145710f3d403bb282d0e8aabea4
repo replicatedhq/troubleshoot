@@ -1,0 +1,56 @@
+pkg/preflight/resolve_references_test.go
+  s_1666be699b84a8::t_720a6f2b76fd71 32-38,48,273,280-288
+  s_1666be699b84a8::t_81a3506b6ac1e5 85,94,127,151-153,155-166,196,198,238-239
+  s_1666be699b84a8::t_082658aca33fbe 247
+  s_1666be699b84a8::t_70f9a919ae99a2 154,388
+  s_1666be699b84a8::t_b00f15fa3abda1 263-264,299
+  s_1666be699b84a8::t_f2a5dfd6239825 108-126,128-130,377-387,389-396
+  s_1666be699b84a8::t_aa8b1ad09c2f1d 261-262,265-272,274-279,289-298,300-311
+  s_1666be699b84a8::t_ebfbd0efaf6448 131-150,167-168
+  s_1666be699b84a8::t_030f233d9ebb69 245-246,248-260,312-313,397
+  s_1666be699b84a8::t_a45e6f7ad55af4 398
+pkg/preflight/read_specs.go
+  s_1666be699b84a8::t_6ea628aa5f08dc 6,56-63,72,75
+internal/specs/specs_test.go
+  s_1666be699b84a8::t_082658aca33fbe 380-387
+  s_1666be699b84a8::t_81a3506b6ac1e5 344-356,358-359,361-365,367-371,373,377-379,427-430
+pkg/loader/loader_v1beta3_test.go
+  s_1666be699b84a8::t_f863bcd27ea589 46-47
+  s_1666be699b84a8::t_cfa7d0e05de94c 43
+internal/specs/specs.go
+  s_1666be699b84a8::t_cfa7d0e05de94c 84,95,240,295,391,405,427
+  s_1666be699b84a8::t_70f9a919ae99a2 93-94,388-390,426
+  s_1666be699b84a8::t_6ea628aa5f08dc 406,413-415,434-437,440-458,461
+  s_1666be699b84a8::t_082658aca33fbe 204-209
+pkg/preflight/resolve_references.go
+  s_1666be699b84a8::t_720a6f2b76fd71 207-208
+  s_1666be699b84a8::t_6ea628aa5f08dc 18-20,26,30,34,37-47,49,54
+  s_1666be699b84a8::t_082658aca33fbe 6
+  s_1666be699b84a8::t_cfa7d0e05de94c 139-142
+pkg/preflight/run.go
+  s_1666be699b84a8::t_6ea628aa5f08dc 84,127
+pkg/preflight/validate_specs.go
+  s_1666be699b84a8::t_6ea628aa5f08dc 15,36,39-45
+pkg/loader/loader.go
+  s_1666be699b84a8::t_f863bcd27ea589 58-60,110,114,116-121,124-128,141,153,321,342,345-348
+  s_1666be699b84a8::t_cfa7d0e05de94c 61,98,195,273-279,306
+  s_1666be699b84a8::t_70f9a919ae99a2 94-97,191-194
+  s_1666be699b84a8::t_082658aca33fbe 7,319-320,343-344,365-368
+  s_1666be699b84a8::t_50d708f1dd5bfe 369-370
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6e41e4fd9241f145710f3d403bb282d0e8aabea4",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
