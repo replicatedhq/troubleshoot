@@ -341,34 +341,50 @@ spec:
 				_, _ = io.WriteString(w, test.body)
 			}))
 			t.Cleanup(server.Close)
-			kinds := loader.NewTroubleshootKinds()
-			kinds.PreflightsV1Beta2 = []troubleshootv1beta2.Preflight{{
-				ObjectMeta: metav1.ObjectMeta{Name: "stub"},
-				Spec: troubleshootv1beta2.PreflightSpec{
-					Uri:        server.URL,
-					Collectors: []*troubleshootv1beta2.Collect{{DNS: &troubleshootv1beta2.DNS{}}},
-				},
-			}}
-
+			kinds, err := loader.LoadSpecs(context.Background(), loader.LoadOptions{
+				PreflightsOnly: true,
+				RawSpec: fmt.Sprintf(`apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+metadata: {name: stub}
+spec:
+  uri: %s
+  collectors:
+    - dns: {}
+---
+%s`, server.URL, legacy),
+			})
+			require.NoError(t, err)
 			LoadAdditionalPreflightSpecFromURIs(context.Background(), kinds)
+			require.Len(t, kinds.PreflightDocuments, 2)
+			first := kinds.PreflightDocuments[0]
 			if test.wantReference {
-				require.Empty(t, kinds.PreflightsV1Beta2)
-				require.Len(t, kinds.PreflightsV1Beta3, 1)
-				require.Equal(t, "referenced-preflight", kinds.PreflightsV1Beta3[0].Name)
-				require.Len(t, kinds.PreflightsV1Beta3[0].Spec.Collectors, 1)
-				require.NotNil(t, kinds.PreflightsV1Beta3[0].Spec.Collectors[0].Postgres)
+				require.Nil(t, first.V1Beta2)
+				require.NotNil(t, first.V1Beta3)
+				require.Equal(t, "referenced-preflight", first.V1Beta3.Name)
+				require.Len(t, first.V1Beta3.Spec.Collectors, 1)
+				require.NotNil(t, first.V1Beta3.Spec.Collectors[0].Postgres)
 			} else {
-				require.Empty(t, kinds.PreflightsV1Beta3)
-				require.Len(t, kinds.PreflightsV1Beta2, 1)
-				require.Equal(t, "legacy-preflight", kinds.PreflightsV1Beta2[0].Name)
-				require.Len(t, kinds.PreflightsV1Beta2[0].Spec.Collectors, 1)
-				require.NotNil(t, kinds.PreflightsV1Beta2[0].Spec.Collectors[0].Ceph)
+				require.Nil(t, first.V1Beta3)
+				require.NotNil(t, first.V1Beta2)
+				require.Equal(t, "legacy-preflight", first.V1Beta2.Name)
+				require.Len(t, first.V1Beta2.Spec.Collectors, 1)
+				require.NotNil(t, first.V1Beta2.Spec.Collectors[0].Ceph)
 			}
+			require.Equal(t, "legacy-preflight", kinds.PreflightDocuments[1].V1Beta2.Name)
 
 			direct, err := LoadPreflightsFromCLIArgs(context.Background(), nil, []string{server.URL}, viper.New())
 			require.NoError(t, err)
-			require.Len(t, direct.PreflightsV1Beta2, 1)
-			require.Len(t, direct.PreflightsV1Beta3, 1)
+			require.Len(t, direct.PreflightDocuments, 2)
+			require.Equal(t, first, direct.PreflightDocuments[0])
+			require.Equal(t, test.wantReference, direct.PreflightDocuments[1].V1Beta2 != nil)
+
+			later := t.TempDir() + "/later.yaml"
+			require.NoError(t, os.WriteFile(later, []byte(strings.Replace(legacy, "legacy-preflight", "later", 1)), 0600))
+			combined, err := LoadPreflightsFromCLIArgs(context.Background(), nil, []string{server.URL, later}, viper.New())
+			require.NoError(t, err)
+			require.Len(t, combined.PreflightDocuments, 3)
+			require.Equal(t, direct.PreflightDocuments, combined.PreflightDocuments[:2])
+			require.Equal(t, "later", combined.PreflightDocuments[2].V1Beta2.Name)
 		})
 	}
 }
@@ -408,9 +424,10 @@ spec:
 	kinds, err := LoadPreflightsFromCLIArgs(context.Background(), client, nil, vp)
 	require.NoError(t, err)
 	require.Empty(t, kinds.PreflightsV1Beta2)
-	require.Len(t, kinds.PreflightsV1Beta3, 2)
-	for _, preflight := range kinds.PreflightsV1Beta3 {
-		require.Equal(t, "database-credentials", preflight.Spec.Collectors[0].Postgres.URI.ValueFrom.SecretKeyRef.Name)
+	require.Len(t, kinds.PreflightDocuments, 2)
+	for _, doc := range kinds.PreflightDocuments {
+		require.NotNil(t, doc.V1Beta3)
+		require.Equal(t, "database-credentials", doc.V1Beta3.Spec.Collectors[0].Postgres.URI.ValueFrom.SecretKeyRef.Name)
 	}
 	for _, action := range client.Actions() {
 		require.False(t, action.Matches("get", "secrets"), "references should stay unresolved during discovery")

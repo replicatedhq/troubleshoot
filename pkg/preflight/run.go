@@ -81,7 +81,7 @@ func RunPreflights(interactive bool, output string, format string, args []string
 		fmt.Printf("%s", out)
 		return nil
 	}
-	referenceResults, err := resolveReferencedPreflights(ctx, specs)
+	appPreflights, referenceResults, err := resolveReferencedPreflights(ctx, specs)
 	if err != nil {
 		return types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
 	}
@@ -124,7 +124,7 @@ func RunPreflights(interactive bool, output string, format string, args []string
 	analyzers := []*troubleshootv1beta2.Analyze{}
 	hostAnalyzers := []*troubleshootv1beta2.HostAnalyze{}
 
-	for _, spec := range specs.PreflightsV1Beta2 {
+	for _, spec := range appPreflights {
 		r, err := collectInCluster(ctx, &spec, progressCh, bundlePath)
 		if err != nil {
 			return types.NewExitCodeError(constants.EXIT_CODE_CATCH_ALL, errors.Wrap(err, "failed to collect in cluster"))

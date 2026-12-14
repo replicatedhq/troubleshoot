@@ -3,6 +3,7 @@ package preflight
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	analyzer "github.com/replicatedhq/troubleshoot/pkg/analyze"
 	v2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
@@ -14,39 +15,43 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-func resolveReferencedPreflights(ctx context.Context, kinds *loader.TroubleshootKinds) ([]*analyzer.AnalyzeResult, error) {
-	if len(kinds.PreflightsV1Beta3) == 0 {
-		return nil, nil
+func resolveReferencedPreflights(ctx context.Context, kinds *loader.TroubleshootKinds) ([]v2.Preflight, []*analyzer.AnalyzeResult, error) {
+	if len(kinds.PreflightDocuments) == 0 {
+		return kinds.PreflightsV1Beta2, nil, nil
 	}
 
 	kubeconfig := k8sutil.GetKubeconfig()
 	namespace, _, err := kubeconfig.Namespace()
 	if err != nil {
-		return nil, fmt.Errorf("read Kubernetes namespace: %w", err)
+		return nil, nil, fmt.Errorf("read Kubernetes namespace: %w", err)
 	}
 	config, err := kubeconfig.ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("read Kubernetes client config: %w", err)
+		return nil, nil, fmt.Errorf("read Kubernetes client config: %w", err)
 	}
 	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
-		return nil, fmt.Errorf("create Kubernetes client: %w", err)
+		return nil, nil, fmt.Errorf("create Kubernetes client: %w", err)
 	}
 
-	preflights := make([]resolvedPreflight, 0, len(kinds.PreflightsV1Beta2)+len(kinds.PreflightsV1Beta3))
-	for _, spec := range kinds.PreflightsV1Beta2 {
-		preflights = append(preflights, resolvedPreflight{spec: spec})
-	}
-	for _, spec := range kinds.PreflightsV1Beta3 {
-		resolved, err := resolvePreflightReferences(ctx, spec, client, namespace)
+	return resolvePreflightDocuments(ctx, kinds.PreflightDocuments, client, namespace)
+}
+
+func resolvePreflightDocuments(ctx context.Context, docs []loader.PreflightDocument, client kubernetes.Interface, namespace string) ([]v2.Preflight, []*analyzer.AnalyzeResult, error) {
+	preflights := make([]resolvedPreflight, 0, len(docs))
+	for _, doc := range docs {
+		if doc.V1Beta2 != nil {
+			preflights = append(preflights, resolvedPreflight{spec: *doc.V1Beta2})
+			continue
+		}
+		resolved, err := resolvePreflightReferences(ctx, *doc.V1Beta3, client, namespace)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		preflights = append(preflights, resolved)
 	}
 	resolved, results := applyReferenceFailures(preflights)
-	kinds.PreflightsV1Beta2 = concatAppPreflights(resolved)
-	return results, nil
+	return concatAppPreflights(resolved), results, nil
 }
 
 type databaseCheck struct {
@@ -131,7 +136,10 @@ func applyReferenceFailures(preflights []resolvedPreflight) ([]v2.Preflight, []*
 		}
 		localCollectors := make(map[databaseCheck]bool)
 		for _, collector := range preflight.spec.Spec.Collectors {
-			localCollectors[getResolvedDatabaseCheck(collector)] = true
+			// An excluded alternative produces no data for a local analyzer.
+			if db, ok := v2.GetCollector(collector).(*v2.Database); ok && !db.Exclude.BoolOrDefaultFalse() {
+				localCollectors[getResolvedDatabaseCheck(collector)] = true
+			}
 		}
 
 		spec := preflight.spec
@@ -196,8 +204,8 @@ func resolvePreflightCollector(ctx context.Context, collector *v3.Collect, clien
 		return nil, check, "Cannot read a PostgreSQL database reference. Grant the preflight identity permission to get the referenced Secret or ConfigMap."
 	case err != nil:
 		return nil, check, "Cannot read a PostgreSQL database reference. Verify the referenced namespace, resource name, and key."
-	case database.RequiresClient() && converted.Postgres.URI == "":
-		return nil, check, "The PostgreSQL connection URI is empty. Verify the referenced Secret or ConfigMap contains a connection URI."
+	case kind == "postgres" && strings.TrimSpace(converted.Postgres.URI) == "":
+		return nil, check, "The PostgreSQL connection URI is empty. Set uri or check the Secret or ConfigMap key in uri.valueFrom."
 	}
 	return converted, check, ""
 }

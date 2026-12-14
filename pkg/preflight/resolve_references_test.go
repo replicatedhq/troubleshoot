@@ -29,6 +29,13 @@ import (
 	ktesting "k8s.io/client-go/testing"
 )
 
+const referenceURI = `        uri:
+          valueFrom:
+            secretKeyRef:
+              namespace: databases
+              name: postgres-credentials
+              key: uri`
+
 const referencePreflight = `apiVersion: troubleshoot.sh/v1beta3
 kind: Preflight
 metadata:
@@ -38,12 +45,7 @@ spec:
   collectors:
     - postgres:
         collectorName: app-postgres
-        uri:
-          valueFrom:
-            secretKeyRef:
-              namespace: databases
-              name: postgres-credentials
-              key: uri
+` + referenceURI + `
     - postgres:
         collectorName: literal-postgres
         uri: postgres://postgres.example.invalid/app
@@ -80,7 +82,7 @@ func TestReferencedPreflightKeepsSecretUnresolvedUntilExecution(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(referencePreflight), 0600))
 	kinds, err := specs.LoadPreflightsFromCLIArgs(ctx, client, []string{path}, viper.New())
 	require.NoError(t, err)
-	require.Len(t, kinds.PreflightsV1Beta3, 1)
+	require.Len(t, kinds.PreflightDocuments, 1)
 	require.Empty(t, kinds.PreflightsV1Beta2)
 	require.Empty(t, client.Actions())
 
@@ -89,7 +91,7 @@ func TestReferencedPreflightKeepsSecretUnresolvedUntilExecution(t *testing.T) {
 	require.Contains(t, dryRun, "secretKeyRef:")
 	require.NotContains(t, dryRun, "fixture-secret")
 
-	prepared, err := resolvePreflightReferences(ctx, kinds.PreflightsV1Beta3[0], client, "current")
+	prepared, err := resolvePreflightReferences(ctx, *kinds.PreflightDocuments[0].V1Beta3, client, "current")
 	require.NoError(t, err)
 	resolvedSpecs, failures := applyReferenceFailures([]resolvedPreflight{prepared})
 	require.Len(t, resolvedSpecs, 1)
@@ -101,6 +103,67 @@ func TestReferencedPreflightKeepsSecretUnresolvedUntilExecution(t *testing.T) {
 	require.NotNil(t, resolved.Spec.Collectors[2].Data)
 	require.Len(t, client.Actions(), 1)
 	require.Equal(t, "databases", client.Actions()[0].GetNamespace())
+}
+
+func TestPreflightInputIgnoresUnrelatedSupportBundleReferences(t *testing.T) {
+	const bundle = `apiVersion: troubleshoot.sh/v1beta3
+kind: SupportBundle
+spec:
+  collectors:
+    - postgres:
+        uri:
+          valueFrom:
+            secretKeyRef:
+              name: other-database
+              key: uri
+---
+`
+	path := filepath.Join(t.TempDir(), "rendered.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(bundle+referencePreflight), 0600))
+	client := fake.NewSimpleClientset()
+	kinds, err := specs.LoadPreflightsFromCLIArgs(context.Background(), client, []string{path}, viper.New())
+	require.NoError(t, err)
+	require.Empty(t, client.Actions())
+	require.Len(t, kinds.PreflightDocuments, 1)
+	require.Empty(t, kinds.SupportBundlesV1Beta2)
+}
+
+func TestMixedPreflightDocumentOrder(t *testing.T) {
+	const legacy = `apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+metadata:
+  name: second
+spec:
+  collectors:
+    - data:
+        name: second.txt
+        data: ready
+`
+	path := filepath.Join(t.TempDir(), "mixed.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(referencePreflight+"---\n"+legacy), 0600))
+	kinds, err := readSpecs([]string{path})
+	require.NoError(t, err)
+	dryRun, err := kinds.ToYaml()
+	require.NoError(t, err)
+	require.Contains(t, dryRun, "name: application")
+	require.Contains(t, dryRun, "name: second")
+	require.Less(t, strings.Index(dryRun, "name: application"), strings.Index(dryRun, "name: second"))
+
+	client := fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "databases", Name: "postgres-credentials"},
+		Data:       map[string][]byte{"uri": []byte("postgres://user:fixture-password@postgres.example.invalid/app")},
+	})
+	resolved, failures, err := resolvePreflightDocuments(context.Background(), kinds.PreflightDocuments, client, "current")
+	require.NoError(t, err)
+	require.Empty(t, failures)
+	require.Len(t, resolved, 1)
+	require.Equal(t, "application", resolved[0].Name)
+	require.Len(t, resolved[0].Spec.Collectors, 4)
+	require.Equal(t, "app-postgres", resolved[0].Spec.Collectors[0].Postgres.CollectorName)
+	require.Equal(t, "second.txt", resolved[0].Spec.Collectors[3].Data.Name)
+	after, err := kinds.ToYaml()
+	require.NoError(t, err)
+	require.Equal(t, dryRun, after)
 }
 
 func TestReferencedPreflightFailurePreservesUnrelatedCheck(t *testing.T) {
@@ -130,9 +193,9 @@ func TestReferencedPreflightFailurePreservesUnrelatedCheck(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, []byte(strings.Replace(referencePreflight, "              namespace: databases\n", "", 1)), 0600))
 			kinds, err := specs.LoadPreflightsFromCLIArgs(ctx, client, []string{path}, viper.New())
 			require.NoError(t, err)
-			require.Len(t, kinds.PreflightsV1Beta3, 1)
+			require.Len(t, kinds.PreflightDocuments, 1)
 
-			prepared, err := resolvePreflightReferences(ctx, kinds.PreflightsV1Beta3[0], client, "current")
+			prepared, err := resolvePreflightReferences(ctx, *kinds.PreflightDocuments[0].V1Beta3, client, "current")
 			require.NoError(t, err)
 			resolvedSpecs, failures := applyReferenceFailures([]resolvedPreflight{prepared})
 			require.Len(t, resolvedSpecs, 1)
@@ -172,11 +235,80 @@ func TestReferencedPreflightDoesNotReadExcludedCollectorSecret(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(spec), 0600))
 	kinds, err := specs.LoadPreflightsFromCLIArgs(ctx, client, []string{path}, viper.New())
 	require.NoError(t, err)
-	require.Len(t, kinds.PreflightsV1Beta3, 1)
-	prepared, err := resolvePreflightReferences(ctx, kinds.PreflightsV1Beta3[0], client, "current")
+	require.Len(t, kinds.PreflightDocuments, 1)
+	prepared, err := resolvePreflightReferences(ctx, *kinds.PreflightDocuments[0].V1Beta3, client, "current")
 	require.NoError(t, err)
 	require.Empty(t, prepared.failures)
 	require.Empty(t, client.Actions())
+}
+
+func TestReferencedPreflightHandlesEmptyTemplateEntries(t *testing.T) {
+	spec := strings.Replace(referencePreflight, "  analyzers:\n", "  analyzers:\n    - null\n", 1)
+	spec = strings.Replace(spec, "  collectors:\n", "  collectors:\n    - null\n", 1)
+	path := filepath.Join(t.TempDir(), "preflight.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(spec), 0600))
+	kinds, err := readSpecs([]string{path})
+	require.NoError(t, err)
+	require.Nil(t, validatePreflight(kinds))
+	resolved, failures, err := resolvePreflightDocuments(context.Background(), kinds.PreflightDocuments, fake.NewSimpleClientset(), "app")
+	require.NoError(t, err)
+	require.Len(t, failures, 1)
+	require.True(t, failures[0].Strict)
+	require.Len(t, resolved[0].Spec.Analyzers, 1)
+	require.NotNil(t, resolved[0].Spec.Analyzers[0].TextAnalyze)
+}
+
+func TestInvalidPostgresURIFailsAffectedCheck(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		spec    string
+		lookups int
+	}{
+		{
+			name: "missing reference source",
+			spec: strings.Replace(referencePreflight, "secretKeyRef:", "unknownSource:", 1),
+		},
+		{
+			name: "empty URI with referenced TLS credentials",
+			spec: strings.Replace(referencePreflight, referenceURI, `        uri: ""
+        tls:
+          cacert:
+            valueFrom:
+              configMapKeyRef:
+                name: tls
+                key: ca`, 1),
+			lookups: 1,
+		},
+		{
+			name: "whitespace-only ConfigMap value",
+			spec: strings.Replace(referencePreflight, referenceURI, `        uri:
+          valueFrom:
+            configMapKeyRef:
+              name: tls
+              key: blank`, 1),
+			lookups: 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "preflight.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(test.spec), 0600))
+			kinds, err := readSpecs([]string{path})
+			require.NoError(t, err)
+			client := fake.NewSimpleClientset(&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "app", Name: "tls"},
+				Data:       map[string]string{"ca": "fixture-ca", "blank": " \n"},
+			})
+			resolved, failures, err := resolvePreflightDocuments(context.Background(), kinds.PreflightDocuments, client, "app")
+			require.NoError(t, err)
+			require.Len(t, client.Actions(), test.lookups)
+			require.Len(t, failures, 1)
+			require.True(t, failures[0].Strict)
+			require.Contains(t, failures[0].Message, "uri.valueFrom")
+			require.Len(t, resolved[0].Spec.Collectors, 2)
+			require.Len(t, resolved[0].Spec.Analyzers, 1)
+			require.NotNil(t, resolved[0].Spec.Analyzers[0].TextAnalyze)
+		})
+	}
 }
 
 func TestReferenceFailuresRespectPreflightGroupingAndLocalCollectors(t *testing.T) {
@@ -240,6 +372,28 @@ func TestNamedDatabaseFailureDoesNotAffectDefaultPostgresAnalyzer(t *testing.T) 
 	require.Len(t, results, 1)
 	require.True(t, results[0].IsPass)
 	require.True(t, results[0].Strict)
+}
+
+func TestExcludedLocalCollectorDoesNotMaskStrictReferenceFailure(t *testing.T) {
+	enabled := &multitype.BoolOrString{Type: multitype.Bool, BoolVal: true}
+	preflights, failures := applyReferenceFailures([]resolvedPreflight{
+		{failures: []*databaseReferenceFailure{{
+			check: newDatabaseCheck("postgres", "db"), message: "reference denied",
+		}}},
+		{spec: v2.Preflight{Spec: v2.PreflightSpec{
+			Collectors: []*v2.Collect{{Postgres: &v2.Database{
+				CollectorMeta: v2.CollectorMeta{CollectorName: "db", Exclude: enabled},
+			}}},
+			Analyzers: []*v2.Analyze{{Postgres: &v2.DatabaseAnalyze{
+				AnalyzeMeta:   v2.AnalyzeMeta{CheckName: "Application database", Strict: enabled},
+				CollectorName: "db",
+			}}},
+		}}},
+	})
+	require.Len(t, failures, 1)
+	require.True(t, failures[0].Strict)
+	require.Equal(t, "Application database", failures[0].Title)
+	require.Empty(t, preflights[1].Spec.Analyzers)
 }
 
 func TestReferencedApplicationPreflightRunsFromStdin(t *testing.T) {

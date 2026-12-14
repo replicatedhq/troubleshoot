@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -54,9 +55,10 @@ type LoadOptions struct {
 	// Defaults to "default" if not provided
 	Namespace string
 
-	// PreservePreflightReferences lets the preflight runner retain v1beta3
-	// Preflight documents that require typed decoding for execution-time resolution.
-	PreservePreflightReferences bool
+	// PreflightsOnly loads application preflights into PreflightDocuments
+	// and host preflights into HostPreflightsV1Beta2. Database references
+	// remain unresolved until execution.
+	PreflightsOnly bool
 }
 
 // TODO: Additional requirements needed in this package
@@ -89,11 +91,11 @@ func LoadSpecs(ctx context.Context, opt LoadOptions) (*TroubleshootKinds, error)
 	}
 
 	l := specLoader{
-		strict:                      opt.Strict,
-		client:                      opt.Client,
-		namespace:                   namespace,
-		ctx:                         ctx,
-		preservePreflightReferences: opt.PreservePreflightReferences,
+		strict:         opt.Strict,
+		client:         opt.Client,
+		namespace:      namespace,
+		ctx:            ctx,
+		preflightsOnly: opt.PreflightsOnly,
 	}
 
 	return l.loadFromStrings(opt.RawSpecs...)
@@ -105,18 +107,25 @@ type TroubleshootKinds struct {
 	HostCollectorsV1Beta2   []troubleshootv1beta2.HostCollector
 	HostPreflightsV1Beta2   []troubleshootv1beta2.HostPreflight
 	PreflightsV1Beta2       []troubleshootv1beta2.Preflight
-	PreflightsV1Beta3       []troubleshootv1beta3.Preflight
+	PreflightDocuments      []PreflightDocument
 	RedactorsV1Beta2        []troubleshootv1beta2.Redactor
 	RemoteCollectorsV1Beta2 []troubleshootv1beta2.RemoteCollector
 	SupportBundlesV1Beta2   []troubleshootv1beta2.SupportBundle
-
-	firstPreflightUsesReferences bool
 }
 
-// FirstPreflightUsesReferences reports whether the first loaded application
-// preflight was retained as v1beta3 for execution-time resolution.
-func (kinds *TroubleshootKinds) FirstPreflightUsesReferences() bool {
-	return kinds.firstPreflightUsesReferences
+// PreflightDocument holds one application preflight in input order. Exactly
+// one version is set. Keeping both versions in one list preserves which spec
+// supplies the name and the order of collectors when documents are combined.
+type PreflightDocument struct {
+	V1Beta2 *troubleshootv1beta2.Preflight
+	V1Beta3 *troubleshootv1beta3.Preflight
+}
+
+func (doc PreflightDocument) MarshalJSON() ([]byte, error) {
+	if doc.V1Beta3 != nil {
+		return json.Marshal(doc.V1Beta3)
+	}
+	return json.Marshal(doc.V1Beta2)
 }
 
 func (kinds *TroubleshootKinds) IsEmpty() bool {
@@ -129,22 +138,19 @@ func (kinds *TroubleshootKinds) Len() int {
 		len(kinds.HostCollectorsV1Beta2) +
 		len(kinds.HostPreflightsV1Beta2) +
 		len(kinds.PreflightsV1Beta2) +
-		len(kinds.PreflightsV1Beta3) +
+		len(kinds.PreflightDocuments) +
 		len(kinds.RedactorsV1Beta2) +
 		len(kinds.RemoteCollectorsV1Beta2) +
 		len(kinds.SupportBundlesV1Beta2)
 }
 
 func (kinds *TroubleshootKinds) Add(other *TroubleshootKinds) {
-	if len(kinds.PreflightsV1Beta2) == 0 && len(kinds.PreflightsV1Beta3) == 0 {
-		kinds.firstPreflightUsesReferences = other.firstPreflightUsesReferences
-	}
 	kinds.AnalyzersV1Beta2 = append(kinds.AnalyzersV1Beta2, other.AnalyzersV1Beta2...)
 	kinds.CollectorsV1Beta2 = append(kinds.CollectorsV1Beta2, other.CollectorsV1Beta2...)
 	kinds.HostCollectorsV1Beta2 = append(kinds.HostCollectorsV1Beta2, other.HostCollectorsV1Beta2...)
 	kinds.HostPreflightsV1Beta2 = append(kinds.HostPreflightsV1Beta2, other.HostPreflightsV1Beta2...)
 	kinds.PreflightsV1Beta2 = append(kinds.PreflightsV1Beta2, other.PreflightsV1Beta2...)
-	kinds.PreflightsV1Beta3 = append(kinds.PreflightsV1Beta3, other.PreflightsV1Beta3...)
+	kinds.PreflightDocuments = append(kinds.PreflightDocuments, other.PreflightDocuments...)
 	kinds.RedactorsV1Beta2 = append(kinds.RedactorsV1Beta2, other.RedactorsV1Beta2...)
 	kinds.RemoteCollectorsV1Beta2 = append(kinds.RemoteCollectorsV1Beta2, other.RemoteCollectorsV1Beta2...)
 	kinds.SupportBundlesV1Beta2 = append(kinds.SupportBundlesV1Beta2, other.SupportBundlesV1Beta2...)
@@ -182,11 +188,11 @@ func NewTroubleshootKinds() *TroubleshootKinds {
 }
 
 type specLoader struct {
-	strict                      bool
-	client                      kubernetes.Interface
-	namespace                   string
-	ctx                         context.Context
-	preservePreflightReferences bool
+	strict         bool
+	client         kubernetes.Interface
+	namespace      string
+	ctx            context.Context
+	preflightsOnly bool
 }
 
 // loadFromStrings accepts a list of strings (exploded) which should be yaml documents
@@ -264,7 +270,13 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 	for index, doc := range splitdocs {
 		// Check if this is a v1beta3 spec
 		var parsed parsedDoc
-		if err := yaml.Unmarshal([]byte(doc), &parsed); err == nil && parsed.APIVersion == constants.Troubleshootv1beta3Kind {
+		err := yaml.Unmarshal([]byte(doc), &parsed)
+		// Helm output can include support bundles alongside preflights. Avoid
+		// resolving references or fetching additional specs for unrelated kinds.
+		if err == nil && l.preflightsOnly && parsed.Kind != "Preflight" && parsed.Kind != "HostPreflight" {
+			continue
+		}
+		if err == nil && parsed.APIVersion == constants.Troubleshootv1beta3Kind {
 			// Only handle v1beta3 SupportBundle specially (to resolve valueFrom and convert)
 			if parsed.Kind == "SupportBundle" {
 				if err := l.loadV1Beta3Spec(doc, kinds); err != nil {
@@ -291,7 +303,7 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 
 		obj, _, err := decoder.Decode([]byte(converted), nil, nil)
 		if err != nil {
-			if l.preservePreflightReferences && parsed.APIVersion == constants.Troubleshootv1beta3Kind && parsed.Kind == "Preflight" {
+			if l.preflightsOnly && parsed.APIVersion == constants.Troubleshootv1beta3Kind && parsed.Kind == "Preflight" {
 				// Preserve the typed form for fields that the v1beta2 schema cannot
 				// represent. No referenced values are read while loading specs.
 				typed, _, err := decoder.Decode([]byte(doc), nil, nil)
@@ -304,10 +316,9 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 					klog.Warningf("Skipping %s", diagnostic)
 					continue
 				}
-				if len(kinds.PreflightsV1Beta2) == 0 && len(kinds.PreflightsV1Beta3) == 0 {
-					kinds.firstPreflightUsesReferences = true
-				}
-				kinds.PreflightsV1Beta3 = append(kinds.PreflightsV1Beta3, *preflight)
+				preflight.Spec.Collectors = nonNilItems(preflight.Spec.Collectors)
+				preflight.Spec.Analyzers = nonNilItems(preflight.Spec.Analyzers)
+				kinds.PreflightDocuments = append(kinds.PreflightDocuments, PreflightDocument{V1Beta3: preflight})
 				continue
 			}
 			if !l.strict {
@@ -328,7 +339,13 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 		case *troubleshootv1beta2.HostPreflight:
 			kinds.HostPreflightsV1Beta2 = append(kinds.HostPreflightsV1Beta2, *spec)
 		case *troubleshootv1beta2.Preflight:
-			kinds.PreflightsV1Beta2 = append(kinds.PreflightsV1Beta2, *spec)
+			if l.preflightsOnly {
+				spec.Spec.Collectors = nonNilItems(spec.Spec.Collectors)
+				spec.Spec.Analyzers = nonNilItems(spec.Spec.Analyzers)
+				kinds.PreflightDocuments = append(kinds.PreflightDocuments, PreflightDocument{V1Beta2: spec})
+			} else {
+				kinds.PreflightsV1Beta2 = append(kinds.PreflightsV1Beta2, *spec)
+			}
 		case *troubleshootv1beta2.Redactor:
 			kinds.RedactorsV1Beta2 = append(kinds.RedactorsV1Beta2, *spec)
 		case *troubleshootv1beta2.RemoteCollector:
@@ -343,6 +360,12 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 	klog.V(2).Infof("Loaded %d troubleshoot specs successfully", kinds.Len())
 
 	return kinds, nil
+}
+
+// A conditional template can leave a null list entry. Skip these before
+// validation and collection, which expect concrete checks.
+func nonNilItems[T any](items []*T) []*T {
+	return slices.DeleteFunc(items, func(item *T) bool { return item == nil })
 }
 
 func describePreflightDecodeError(document int, err error) error {

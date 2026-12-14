@@ -3,6 +3,7 @@ package preflight
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -52,11 +53,14 @@ func readSpecs(args []string) (*loader.TroubleshootKinds, error) {
 		specs.LoadAdditionalPreflightSpecFromURIs(ctx, kinds)
 	}
 
-	ret := loader.NewTroubleshootKinds()
-	ret.PreflightsV1Beta3 = kinds.PreflightsV1Beta3
-	ret.PreflightsV1Beta2 = kinds.PreflightsV1Beta2
-	if len(ret.PreflightsV1Beta3) == 0 {
-		ret.PreflightsV1Beta2 = concatAppPreflights(ret.PreflightsV1Beta2)
+	// Preserve the legacy concatenated dry run when every document can be
+	// represented as v1beta2. Mixed inputs stay in order until execution.
+	if !slices.ContainsFunc(kinds.PreflightDocuments, func(doc loader.PreflightDocument) bool { return doc.V1Beta3 != nil }) {
+		for _, doc := range kinds.PreflightDocuments {
+			kinds.PreflightsV1Beta2 = append(kinds.PreflightsV1Beta2, *doc.V1Beta2)
+		}
+		kinds.PreflightDocuments = nil
+		kinds.PreflightsV1Beta2 = concatAppPreflights(kinds.PreflightsV1Beta2)
 	}
 
 	var hostSpec *troubleshootv1beta2.HostPreflight
@@ -65,10 +69,10 @@ func readSpecs(args []string) (*loader.TroubleshootKinds, error) {
 		hostSpec = ConcatHostPreflightSpec(hostSpec, &v)
 	}
 	if hostSpec != nil {
-		ret.HostPreflightsV1Beta2 = []troubleshootv1beta2.HostPreflight{*hostSpec}
+		kinds.HostPreflightsV1Beta2 = []troubleshootv1beta2.HostPreflight{*hostSpec}
 	}
 
-	return ret, nil
+	return kinds, nil
 }
 
 // Concatenate cluster preflights without an upload destination.

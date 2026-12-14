@@ -40,12 +40,11 @@ metadata:
 	klog.LogToStderr(false)
 	klog.SetOutput(&warnings)
 
-	opts := LoadOptions{RawSpec: input, PreservePreflightReferences: true}
+	opts := LoadOptions{RawSpec: input, PreflightsOnly: true}
 	kinds, err := LoadSpecs(context.Background(), opts)
 	require.NoError(t, err)
-	require.Empty(t, kinds.PreflightsV1Beta3)
-	require.Len(t, kinds.PreflightsV1Beta2, 1)
-	require.Equal(t, "unrelated-preflight", kinds.PreflightsV1Beta2[0].Name)
+	require.Len(t, kinds.PreflightDocuments, 1)
+	require.Equal(t, "unrelated-preflight", kinds.PreflightDocuments[0].V1Beta2.Name)
 	klog.Flush()
 	require.Contains(t, warnings.String(), "Skipping invalid v1beta3 Preflight in Troubleshoot document 1")
 	require.Contains(t, warnings.String(), "secretKeyRef.key")
