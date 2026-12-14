@@ -1,0 +1,24 @@
+pkg/loader/loader.go
+  s_1666be699b84a8::t_802f717568e8f8 295,298-299,301-302,304-308,310,322-325,356-358,360-361,364,366-371,376-386
+  s_1666be699b84a8::t_706e55187799d9 61-62,296,359,362-363,365,372-375,402
+  s_1666be699b84a8::t_4b125d72c6f681 387-388
+pkg/loader/loader_v1beta3_test.go
+  s_1666be699b84a8::t_8279c7fb1d557c 81-113,115-118,120-123,127-128
+  s_1666be699b84a8::t_706e55187799d9 19-28,48,114,119,124-126
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e3f2d8db5516f043d55e223754dc6cfbb3b527fa",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
