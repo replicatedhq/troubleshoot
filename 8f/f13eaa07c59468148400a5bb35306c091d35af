@@ -1,0 +1,43 @@
+internal/specs/specs_test.go
+  s_d1c208d1c94f04::t_34195d804381a7 357
+  s_d1c208d1c94f04::t_71a4f4e5217f55 356
+pkg/preflight/resolve_references_test.go
+  s_d1c208d1c94f04::t_1e42a425bee377 439-443,447-448,451-454,486,494-524
+  s_d1c208d1c94f04::t_3c741be3fb31a7 5,83-84,96,103-104,403-404,411,431-432,438,525-539,541-563
+pkg/analyze/postgres.go
+  s_d1c208d1c94f04::t_d583add7c3e0e0 69-72,74-82,84,88-89,91-93,95-101,103-107
+  s_d1c208d1c94f04::t_8e429f9ab4ab03 4,8
+internal/specs/specs.go
+  s_d1c208d1c94f04::t_d583add7c3e0e0 412,444-449,455,458,461,463,468,471
+  s_d1c208d1c94f04::t_71a4f4e5217f55 240-247,383-388,394,397-399,402,428,435-437
+  s_d1c208d1c94f04::t_df1b2ec4bc6181 5
+pkg/loader/loader.go
+  s_d1c208d1c94f04::t_71a4f4e5217f55 158,299-301,309-313,324-331,348,370-371,379-384,386-395,398-404,406
+  s_d1c208d1c94f04::t_06292a56c679ec 113,123-125,304-308,314-315,317-323
+  s_d1c208d1c94f04::t_ca9eb4c2856bf1 6
+pkg/loader/loader_v1beta3_test.go
+  s_d1c208d1c94f04::t_34195d804381a7 31-32,34,37-42,44
+  s_d1c208d1c94f04::t_420d70ffc30e47 17,26,28-30,33,36,45,48-50
+pkg/preflight/read_specs.go
+  s_d1c208d1c94f04::t_b4b67835906ccc 51
+pkg/preflight/resolve_references.go
+  s_d1c208d1c94f04::t_8dc85da3386e61 134-140,150-158,194,212,217-218,220-229
+pkg/preflight/run.go
+  s_d1c208d1c94f04::t_74527ec9965650 71-83,102-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8ff13eaa07c59468148400a5bb35306c091d35af",
+  "prompts": {},
+  "sessions": {
+    "s_d1c208d1c94f04": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27691-aeea-7581-ab5d-8744f0fce1d8",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
