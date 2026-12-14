@@ -1,0 +1,21 @@
+pkg/loader/loader_v1beta3_test.go
+  s_1666be699b84a8::t_0074be7e8e524e 76,115,128
+pkg/loader/loader.go
+  s_1666be699b84a8::t_0c3206c2914422 296,356,359-363,381-382,400
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f17654458962db2755b2af93067d9bc11449bc73",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
