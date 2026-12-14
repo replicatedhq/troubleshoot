@@ -43,8 +43,8 @@ type LoadOptions struct {
 	RawSpecs []string
 	RawSpec  string
 
-	// If true, the loader will return an error if any of the specs are not valid
-	// else the invalid specs will be ignored
+	// Strict fails on the first invalid document. Otherwise invalid documents
+	// are generally skipped. See PreflightsOnly for the empty-result case.
 	Strict bool
 
 	// Client is the kubernetes client used for resolving v1beta3 StringOrValueFrom fields
@@ -57,7 +57,9 @@ type LoadOptions struct {
 
 	// PreflightsOnly loads application preflights into PreflightDocuments
 	// and host preflights into HostPreflightsV1Beta2. Database references
-	// remain unresolved until execution.
+	// remain unresolved until execution. If a v1beta3 Preflight fails to
+	// decode and no preflight loads, the loader returns a spec error even
+	// in non-strict mode.
 	PreflightsOnly bool
 }
 
@@ -79,8 +81,7 @@ type LoadOptions struct {
 // If Secrets or ConfigMaps are found, they are parsed and the support bundle, redactor
 // or preflight spec extracted from them. All other yaml documents will be ignored.
 //
-// If the `Strict` flag is set to true, this function will return an error if any of
-// the documents are not valid, else the invalid documents will be ignored.
+// See LoadOptions.Strict and LoadOptions.PreflightsOnly for invalid documents.
 func LoadSpecs(ctx context.Context, opt LoadOptions) (*TroubleshootKinds, error) {
 	opt.RawSpecs = append(opt.RawSpecs, opt.RawSpec)
 
@@ -266,6 +267,7 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 
 func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, error) {
 	kinds := NewTroubleshootKinds()
+	var firstPreflightDecodeErr error
 
 	for index, doc := range splitdocs {
 		// Check if this is a v1beta3 spec
@@ -313,6 +315,9 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 					if l.strict {
 						return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, diagnostic)
 					}
+					if firstPreflightDecodeErr == nil {
+						firstPreflightDecodeErr = diagnostic
+					}
 					klog.Warningf("Skipping %s", diagnostic)
 					continue
 				}
@@ -355,6 +360,12 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 		default:
 			return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, errors.Errorf("unknown troubleshoot kind %T", obj))
 		}
+	}
+
+	// Let unrelated preflights run, but don't turn a malformed preflight
+	// into a successful run with no checks.
+	if firstPreflightDecodeErr != nil && kinds.IsEmpty() {
+		return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, firstPreflightDecodeErr)
 	}
 
 	klog.V(2).Infof("Loaded %d troubleshoot specs successfully", kinds.Len())

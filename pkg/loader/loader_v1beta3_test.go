@@ -18,7 +18,7 @@ import (
 
 func TestLoadSpecsMalformedV1Beta3PreflightPreservesNonStrictBehavior(t *testing.T) {
 	const credential = "fixture-password-must-not-be-logged"
-	const input = `apiVersion: troubleshoot.sh/v1beta3
+	const malformed = `apiVersion: troubleshoot.sh/v1beta3
 kind: Preflight
 spec:
   collectors:
@@ -28,7 +28,8 @@ spec:
             secretKeyRef:
               name: database
               key: [` + credential + `]
----
+`
+	const input = malformed + `---
 apiVersion: troubleshoot.sh/v1beta2
 kind: Preflight
 metadata:
@@ -50,14 +51,25 @@ metadata:
 	require.Contains(t, warnings.String(), "secretKeyRef.key")
 	require.NotContains(t, warnings.String(), credential)
 
-	opts.Strict = true
-	_, err = LoadSpecs(context.Background(), opts)
-	var exitErr types.ExitError
-	require.ErrorAs(t, err, &exitErr)
-	require.Equal(t, constants.EXIT_CODE_SPEC_ISSUES, exitErr.ExitStatus())
-	require.ErrorContains(t, err, "Troubleshoot document 1")
-	require.ErrorContains(t, err, "secretKeyRef.key")
-	require.NotContains(t, err.Error(), credential)
+	for _, test := range []struct {
+		name   string
+		spec   string
+		strict bool
+	}{
+		{name: "strict with another preflight", spec: input, strict: true},
+		{name: "only malformed preflight", spec: malformed},
+		{name: "unrelated bundle is not a preflight", spec: malformed + "---\napiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := LoadSpecs(context.Background(), LoadOptions{RawSpec: test.spec, PreflightsOnly: true, Strict: test.strict})
+			var exitErr types.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			require.Equal(t, constants.EXIT_CODE_SPEC_ISSUES, exitErr.ExitStatus())
+			require.ErrorContains(t, err, "Troubleshoot document 1")
+			require.ErrorContains(t, err, "secretKeyRef.key")
+			require.NotContains(t, err.Error(), credential)
+		})
+	}
 }
 
 func TestLoadSpecs_V1Beta3WithSecretRef(t *testing.T) {

@@ -354,7 +354,7 @@ spec:
 %s`, server.URL, legacy),
 			})
 			require.NoError(t, err)
-			LoadAdditionalPreflightSpecFromURIs(context.Background(), kinds)
+			require.NoError(t, LoadAdditionalPreflightSpecFromURIs(context.Background(), kinds))
 			require.Len(t, kinds.PreflightDocuments, 2)
 			first := kinds.PreflightDocuments[0]
 			if test.wantReference {
@@ -429,6 +429,15 @@ spec:
 		require.NotNil(t, doc.V1Beta3)
 		require.Equal(t, "database-credentials", doc.V1Beta3.Spec.Collectors[0].Postgres.URI.ValueFrom.SecretKeyRef.Name)
 	}
+
+	// A malformed explicit input must not prevent discovery of valid checks.
+	path := t.TempDir() + "/malformed.yaml"
+	malformed := strings.Replace(fmt.Sprintf(preflight, "invalid"), "key: uri", "key: [uri]", 1)
+	require.NoError(t, os.WriteFile(path, []byte(malformed), 0600))
+	mixed, err := LoadPreflightsFromCLIArgs(context.Background(), client, []string{path}, vp)
+	require.NoError(t, err)
+	require.Equal(t, kinds.PreflightDocuments, mixed.PreflightDocuments)
+
 	for _, action := range client.Actions() {
 		require.False(t, action.Matches("get", "secrets"), "references should stay unresolved during discovery")
 	}

@@ -396,6 +396,37 @@ func TestExcludedLocalCollectorDoesNotMaskStrictReferenceFailure(t *testing.T) {
 	require.Empty(t, preflights[1].Spec.Analyzers)
 }
 
+func TestMalformedPostgresReferenceReturnsSpecError(t *testing.T) {
+	spec := strings.Replace(referencePreflight, "key: uri", "key: [sensitive-fixture]", 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, spec)
+	}))
+	t.Cleanup(server.Close)
+	stub := "apiVersion: troubleshoot.sh/v1beta2\nkind: Preflight\nspec:\n  uri: " + server.URL + "\n"
+
+	for name, input := range map[string]string{"file": spec, "embedded URI": stub} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "preflight.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(input), 0600))
+			err := RunPreflights(false, "", "json", []string{path})
+			var exitErr types.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			require.Equal(t, constants.EXIT_CODE_SPEC_ISSUES, exitErr.ExitStatus())
+			require.ErrorContains(t, err, "secretKeyRef.key")
+			require.NotContains(t, err.Error(), "sensitive-fixture")
+		})
+	}
+
+	t.Run("embedded URI with local fallback checks", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "preflight.yaml")
+		fallback := strings.Replace(referencePreflight, "spec:\n", "spec:\n  uri: "+server.URL+"\n", 1)
+		require.NoError(t, os.WriteFile(path, []byte(fallback), 0600))
+		kinds, err := readSpecs([]string{path})
+		require.NoError(t, err)
+		require.Nil(t, validatePreflight(kinds))
+	})
+}
+
 func TestReferencedApplicationPreflightRunsFromStdin(t *testing.T) {
 	var credentialRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
