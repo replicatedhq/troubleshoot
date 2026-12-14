@@ -293,11 +293,8 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 		}
 
 		v3Preflight := l.preflightsOnly && parsed.APIVersion == constants.Troubleshootv1beta3Kind && parsed.Kind == "Preflight"
-		obj, err := l.decodeSpec([]byte(doc), v3Preflight)
+		obj, err := l.decodeSpec([]byte(doc), index+1, v3Preflight)
 		if err != nil {
-			if v3Preflight {
-				err = describePreflightDecodeError(index+1, err)
-			}
 			if l.strict {
 				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
 			}
@@ -356,10 +353,14 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 // Try the compatible v1beta2 form first. Only retry a v1beta3 preflight
 // when the older schema cannot represent its fields. Conversion failures
 // and typed decode failures both go through the caller's error policy.
-func (l *specLoader) decodeSpec(doc []byte, v3Preflight bool) (runtime.Object, error) {
+func (l *specLoader) decodeSpec(doc []byte, document int, v3Preflight bool) (runtime.Object, error) {
 	converted, err := docrewrite.ConvertToV1Beta2(doc)
 	if err != nil {
-		if l.strict && !v3Preflight {
+		if v3Preflight {
+			// The converter's error and the document can contain credentials.
+			return nil, errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: cannot convert to v1beta2, check the spelling and case of apiVersion and the rendered YAML", document)
+		}
+		if l.strict {
 			err = errors.Wrapf(err, "failed to convert doc to troubleshoot.sh/v1beta2 kind: '\n%s'", doc)
 		}
 		return nil, err
@@ -377,11 +378,8 @@ func (l *specLoader) decodeSpec(doc []byte, v3Preflight bool) (runtime.Object, e
 
 	// Preserve references for execution without looking up their values.
 	typed, _, err := decoder.Decode(doc, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := typed.(*troubleshootv1beta3.Preflight); !ok {
-		return nil, errors.Errorf("expected v1beta3 Preflight, got %T", typed)
+	if _, ok := typed.(*troubleshootv1beta3.Preflight); err != nil || !ok {
+		return nil, describePreflightDecodeError(document, err)
 	}
 	return typed, nil
 }
@@ -399,7 +397,7 @@ func describePreflightDecodeError(document int, err error) error {
 	if errors.As(err, &typeError) && typeError.Field != "" {
 		return errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: check the type of %q", document, typeError.Field)
 	}
-	return errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: check apiVersion and the rendered field names and types", document)
+	return errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: check the rendered field names and types", document)
 }
 
 // loadV1Beta3Spec handles loading and resolving v1beta3 specs

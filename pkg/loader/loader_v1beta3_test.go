@@ -73,6 +73,7 @@ metadata:
 			require.Equal(t, constants.EXIT_CODE_SPEC_ISSUES, exitErr.ExitStatus())
 			require.ErrorContains(t, err, "Troubleshoot document 1")
 			require.ErrorContains(t, err, "secretKeyRef.key")
+			require.NotContains(t, err.Error(), "cannot convert to v1beta2")
 			require.NotContains(t, err.Error(), credential)
 		})
 	}
@@ -111,6 +112,7 @@ metadata:
 			require.ErrorAs(t, err, &exitErr)
 			require.Equal(t, constants.EXIT_CODE_SPEC_ISSUES, exitErr.ExitStatus())
 			require.ErrorContains(t, err, "invalid v1beta3 Preflight in Troubleshoot document 2")
+			require.ErrorContains(t, err, "cannot convert to v1beta2")
 			require.ErrorContains(t, err, "apiVersion")
 			require.NotContains(t, err.Error(), "fixture-password")
 		})
@@ -123,6 +125,7 @@ metadata:
 	require.Equal(t, "valid", kinds.PreflightDocuments[0].V1Beta2.Name)
 	klog.Flush()
 	require.Contains(t, warnings.String(), "Skipping invalid v1beta3 Preflight in Troubleshoot document 2")
+	require.Contains(t, warnings.String(), "cannot convert to v1beta2")
 	require.NotContains(t, warnings.String(), "fixture-password")
 }
 
