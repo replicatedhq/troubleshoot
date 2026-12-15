@@ -11,12 +11,10 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	hv "github.com/hashicorp/go-version"
@@ -25,11 +23,7 @@ import (
 	"k8s.io/klog/v2"
 )
 
-const (
-	defaultRepo           = "replicatedhq/troubleshoot"
-	lookupConnectTimeout  = 2 * time.Second
-	lookupResponseTimeout = 30 * time.Second
-)
+const defaultRepo = "replicatedhq/troubleshoot"
 
 // Options control updater behavior.
 type Options struct {
@@ -41,19 +35,17 @@ type Options struct {
 	CurrentPath string
 	// Skip whether to skip update (effective no-op)
 	Skip bool
-	// HTTPClient optionally supplies a stricter timeout or custom transport.
-	// Custom transports must report httptrace.GotConn to start the 30-second
-	// response timeout. Otherwise the 2-second connection timeout stays active.
+	// HTTPClient optional custom client
 	HTTPClient *http.Client
 	// Printf allows caller to receive status messages (optional)
 	Printf func(string, ...interface{})
 }
 
-func (o *Options) client(defaultTimeout time.Duration) *http.Client {
+func (o *Options) client() *http.Client {
 	if o.HTTPClient != nil {
 		return o.HTTPClient
 	}
-	return &http.Client{Timeout: defaultTimeout}
+	return &http.Client{Timeout: 30 * time.Second}
 }
 
 // CheckAndUpdate checks GitHub releases for a newer version and, if newer, downloads
@@ -167,41 +159,18 @@ func isConnectivityError(err error) bool {
 		(errors.As(err, &netErr) && netErr.Timeout())
 }
 
-// Budget connection acquisition (including DNS, proxy negotiation and TLS)
-// separately from sending the request and reading the entire release response.
-func lookupContext(parent context.Context) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancelCause(parent)
-	timer := time.AfterFunc(lookupConnectTimeout, func() { cancel(context.DeadlineExceeded) })
-	var connected sync.Once
-	trace := &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) {
-			// Retries and redirects share the first connection's response budget.
-			connected.Do(func() {
-				if timer.Stop() {
-					timer.Reset(lookupResponseTimeout)
-				}
-			})
-		},
-	}
-	return httptrace.WithClientTrace(ctx, trace), func() {
-		// Trace callbacks can run concurrently or after the request finishes.
-		connected.Do(func() {})
-		timer.Stop()
-		cancel(nil)
-	}
-}
-
 func getLatestTag(ctx context.Context, o Options, repo string) (string, error) {
+	// Limit the entire startup check, including redirects and reading the body.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
 	// Use GitHub REST to retrieve latest release. No auth; subject to rate limits.
 	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
-	ctx, cancel := lookupContext(ctx)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
-	// The lookup context sets both timeouts. A caller's client may be stricter.
-	resp, err := o.client(0).Do(req)
+	resp, err := o.client().Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -263,7 +232,7 @@ func download(ctx context.Context, o Options, url string) (io.ReadCloser, error)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := o.client(30 * time.Second).Do(req)
+	resp, err := o.client().Do(req)
 	if err != nil {
 		return nil, err
 	}

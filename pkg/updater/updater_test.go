@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -23,6 +22,11 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
+func waitForCancellation(req *http.Request) (*http.Response, error) {
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
 func TestCheckAndUpdateOffline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var output strings.Builder
@@ -30,11 +34,7 @@ func TestCheckAndUpdateOffline(t *testing.T) {
 			BinaryName:  "preflight",
 			CurrentPath: "preflight",
 			Printf:      func(f string, args ...any) { fmt.Fprintf(&output, f, args...) },
-			HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				// Connection acquisition never completes.
-				<-req.Context().Done()
-				return nil, context.Cause(req.Context())
-			})},
+			HTTPClient:  &http.Client{Transport: roundTripFunc(waitForCancellation)},
 		}
 
 		start := time.Now()
@@ -46,31 +46,23 @@ func TestCheckAndUpdateOffline(t *testing.T) {
 
 func TestLookupAndDownloadHaveSeparateBudgets(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		// Exercise the default client timeouts without making real network requests.
-		oldTransport := http.DefaultTransport
-		defer func() { http.DefaultTransport = oldTransport }()
-		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		// Reuse the default client with a fake transport for both requests.
+		var opts Options
+		opts.HTTPClient = opts.client()
+		opts.HTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Host == "api.github.com" {
 				time.Sleep(1500 * time.Millisecond)
-				httptrace.ContextClientTrace(req.Context()).GotConn(httptrace.GotConnInfo{})
-				time.Sleep(29 * time.Second)
-				if err := context.Cause(req.Context()); err != nil {
-					return nil, err
-				}
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v1.2.3"}`))}, nil
 			}
-
-			require.Nil(t, httptrace.ContextClientTrace(req.Context()))
-			<-req.Context().Done()
-			return nil, context.Cause(req.Context())
+			return waitForCancellation(req)
 		})
 
-		tag, err := getLatestTag(t.Context(), Options{}, defaultRepo)
+		tag, err := getLatestTag(t.Context(), opts, defaultRepo)
 		require.NoError(t, err)
 		require.Equal(t, "v1.2.3", tag)
 
 		start := time.Now()
-		_, err = download(t.Context(), Options{}, "https://github.com/example.tar.gz")
+		_, err = download(t.Context(), opts, "https://github.com/example.tar.gz")
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.Equal(t, 30*time.Second, time.Since(start))
 	})
@@ -80,31 +72,29 @@ type stalledBody struct{ ctx context.Context }
 
 func (b stalledBody) Read([]byte) (int, error) {
 	<-b.ctx.Done()
-	return 0, context.Cause(b.ctx)
+	return 0, b.ctx.Err()
 }
 
 func TestLookupTimeoutCoversRedirectsAndBody(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			trace := httptrace.ContextClientTrace(req.Context())
 			if req.URL.Path != "/redirect" {
 				time.Sleep(time.Second)
-				trace.GotConn(httptrace.GotConnInfo{Reused: true})
-				time.Sleep(10 * time.Second)
 				return &http.Response{
 					StatusCode: http.StatusFound,
 					Header:     http.Header{"Location": {"/redirect"}},
 					Body:       http.NoBody,
 				}, nil
 			}
-			trace.GotConn(httptrace.GotConnInfo{})
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(stalledBody{req.Context()})}, nil
+			time.Sleep(500 * time.Millisecond)
+			body := io.MultiReader(strings.NewReader(`{"tag_name":"v1.`), stalledBody{req.Context()})
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
 		})}
 
 		start := time.Now()
 		_, err := getLatestTag(t.Context(), Options{HTTPClient: client}, defaultRepo)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.Equal(t, 31*time.Second, time.Since(start))
+		require.Equal(t, 2*time.Second, time.Since(start))
 	})
 }
 
@@ -117,8 +107,8 @@ func TestLookupHonorsCallerLimits(t *testing.T) {
 		want          time.Duration
 		wantErr       error
 	}{
-		{"client timeout", 5 * time.Second, time.Minute, false, 5 * time.Second, context.DeadlineExceeded},
-		{"parent deadline", time.Minute, 4 * time.Second, false, 4 * time.Second, context.DeadlineExceeded},
+		{"client timeout", time.Second, time.Minute, false, time.Second, context.DeadlineExceeded},
+		{"parent deadline", time.Minute, time.Second, false, time.Second, context.DeadlineExceeded},
 		{"parent cancellation", time.Minute, time.Minute, true, 0, context.Canceled},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -128,12 +118,10 @@ func TestLookupHonorsCallerLimits(t *testing.T) {
 				client := &http.Client{
 					Timeout: tt.clientTimeout,
 					Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-						httptrace.ContextClientTrace(req.Context()).GotConn(httptrace.GotConnInfo{})
 						if tt.cancel {
 							cancel()
 						}
-						<-req.Context().Done()
-						return nil, context.Cause(req.Context())
+						return waitForCancellation(req)
 					}),
 				}
 
