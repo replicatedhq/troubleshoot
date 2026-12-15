@@ -1621,11 +1621,16 @@ func imagePullSecretUsername(data json.RawMessage) (string, error) {
 	var entry *struct {
 		Auth     string `json:"auth"`
 		Username string `json:"username"`
+		Password string `json:"password"`
 	}
 	if err := json.Unmarshal(data, &entry); err != nil || entry == nil {
 		return "", fmt.Errorf("invalid registry credentials")
 	}
 	if entry.Auth == "" {
+		// Docker credential stores can leave empty registry stubs in auths.
+		if entry.Username == "" && entry.Password == "" {
+			return "", fmt.Errorf("missing registry credentials")
+		}
 		return entry.Username, nil
 	}
 
@@ -1639,8 +1644,8 @@ func imagePullSecretUsername(data json.RawMessage) (string, error) {
 		return "", err
 	}
 	// A malformed auth value may be a bare token. Never save it as a username.
-	username, _, ok := bytes.Cut(decoded, []byte(":"))
-	if !ok {
+	username, password, ok := bytes.Cut(decoded, []byte(":"))
+	if !ok || (len(username) == 0 && len(password) == 0) {
 		return "", fmt.Errorf("invalid auth format, expected username:password")
 	}
 	return string(username), nil

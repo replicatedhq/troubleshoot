@@ -75,6 +75,31 @@ func TestImagePullSecrets(t *testing.T) {
 	}
 }
 
+func TestImagePullSecretsIgnoreEmptyCredentials(t *testing.T) {
+	client := testclient.NewClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "app", Name: "pull"},
+		Type:       corev1.SecretTypeDockerConfigJson,
+		Data: map[string][]byte{
+			corev1.DockerConfigJsonKey: []byte(`{
+				"auths": {
+					"valid.example": {"auth":"Ym9iOnB3"},
+					"empty.example": {},
+					"blank.example": {"auth":"Og=="},
+					"password.example": {"password":"private-password"},
+					"encoded.example": {"auth":"OnB3"}
+				},
+				"credsStore": "desktop"
+			}`),
+		},
+	})
+
+	files, errs := imagePullSecrets(t.Context(), client, []string{"app"})
+	assert.JSONEq(t, `{"valid.example":"bob","password.example":"","encoded.example":""}`, string(files["app/pull.json"]))
+	assert.Len(t, errs, 2)
+	assert.Contains(t, errs, "app/pull/empty.example")
+	assert.Contains(t, errs, "app/pull/blank.example")
+}
+
 func Test_ConfigMaps(t *testing.T) {
 	tests := []struct {
 		name           string

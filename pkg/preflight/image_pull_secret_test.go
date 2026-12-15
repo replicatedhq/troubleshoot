@@ -1,9 +1,11 @@
 package preflight
 
 import (
+	"path"
 	"testing"
 
 	"github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/multitype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,10 +37,11 @@ func TestImagePullSecretPreflight(t *testing.T) {
 		assert.Equal(t, want.URI, result.URI)
 	}
 
+	secretsDir := path.Join(constants.CLUSTER_RESOURCES_DIR, constants.CLUSTER_RESOURCES_IMAGE_PULL_SECRETS)
 	check("missing.example", fail)
-	files["cluster-resources/image-pull-secrets-errors.json"] = []byte(`{"missing.example":"forbidden"}`)
+	files[secretsDir+"-errors.json"] = []byte(`{"missing.example":"forbidden"}`)
 	check("missing.example", fail)
-	files["cluster-resources/image-pull-secrets/app/pull.json"] = []byte(`{"one.example":"alice","two.example:5000":"bob"}`)
+	files[path.Join(secretsDir, "app", "pull.json")] = []byte(`{"one.example":"alice","two.example:5000":"bob"}`)
 	check("one.example", pass)
 	check("two.example:5000", pass)
 	check("missing.example", fail)
