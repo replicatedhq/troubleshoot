@@ -89,7 +89,7 @@ func doAnalyze(
 		}
 
 		if len(matching) == 0 {
-			return nil, fmt.Errorf("File not found: %s", prefix)
+			return nil, fmt.Errorf("%w: %s", analyze.ErrNoCollectedFiles, prefix)
 		}
 		return matching, nil
 	}
