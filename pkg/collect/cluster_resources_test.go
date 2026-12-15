@@ -2,6 +2,7 @@ package collect
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -32,6 +33,46 @@ import (
 
 func init() {
 	apixfake.AddToScheme(scheme.Scheme)
+}
+
+func TestImagePullSecrets(t *testing.T) {
+	secret := func(namespace, name, config string) *corev1.Secret {
+		return &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+			Type:       corev1.SecretTypeDockerConfigJson,
+			Data:       map[string][]byte{corev1.DockerConfigJsonKey: []byte(config)},
+		}
+	}
+	encode := base64.StdEncoding.EncodeToString
+	client := testclient.NewClientset(
+		secret("app", "pull", fmt.Sprintf(`{"auths":{
+			"one.example":{"auth":%q},
+			"two.example:5000":{"auth":%q},
+			"three.example":{"username":"carol","password":"secret-password"},
+			"four.example":{"auth":%q},
+			"wrong-type.example":{"username":42},
+			"bad.example":{"auth":"invalid-base64!"}
+		}}`, encode([]byte("alice:secret:password")), encode([]byte("bob:another-password")), base64.RawStdEncoding.EncodeToString([]byte("frank:password")))),
+		secret("other", "pull", fmt.Sprintf(`{"auths":{"one.example":{"auth":%q}}}`, encode([]byte("dave:password")))),
+		secret("app", "malformed", fmt.Sprintf(`{"auths":{"host.example":{"auth":%q}}}`, encode([]byte("private-token")))),
+		secret("app", "broken", `{"auths":`),
+		secret("app", "empty", `{"auths":{}}`),
+	)
+
+	files, errs := imagePullSecrets(t.Context(), client, []string{"app", "other"})
+	require.Len(t, files, 2)
+	assert.JSONEq(t, `{"one.example":"alice","two.example:5000":"bob","three.example":"carol","four.example":"frank"}`, string(files["app/pull.json"]))
+	assert.JSONEq(t, `{"one.example":"dave"}`, string(files["other/pull.json"]))
+	require.Len(t, errs, 4)
+	assert.Contains(t, errs, "app/broken")
+	assert.Contains(t, errs, "app/pull/bad.example")
+	assert.Contains(t, errs, "app/pull/wrong-type.example")
+	assert.Contains(t, errs, "app/malformed/host.example")
+	for _, message := range errs {
+		assert.NotContains(t, message, "private-token")
+		assert.NotContains(t, message, encode([]byte("private-token")))
+		assert.NotContains(t, message, "invalid-base64!")
+	}
 }
 
 func Test_ConfigMaps(t *testing.T) {
