@@ -1,0 +1,24 @@
+cmd/troubleshoot/cli/redact_test.go
+  s_1666be699b84a8::t_0f32f3c8e96387 28,53-54
+  s_1666be699b84a8::t_d68e3b0f952741 1-27,29-52,55-57
+pkg/collect/redact.go
+  s_1666be699b84a8::t_0f32f3c8e96387 10,59-62,65,117-120,245-248
+pkg/analyze/download_test.go
+  s_1666be699b84a8::t_0f32f3c8e96387 12,242-249
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "67851fd2d4ba869d36e89cf5f172075864fbbec0",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
