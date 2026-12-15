@@ -12,13 +12,12 @@ import (
 // validatePreflight validates the preflight spec and returns a warning if there is any
 func validatePreflight(kinds *loader.TroubleshootKinds) *types.ExitCodeWarning {
 
-	if len(kinds.PreflightsV1Beta2) == 0 && len(kinds.HostPreflightsV1Beta2) == 0 {
+	if len(kinds.PreflightsV1Beta2) == 0 && len(kinds.PreflightDocuments) == 0 && len(kinds.HostPreflightsV1Beta2) == 0 {
 		return types.NewExitCodeWarning("no preflight or host preflight spec was found")
 	}
 
-	for _, spec := range kinds.PreflightsV1Beta2 {
-		warning := validatePreflightSpecItems(spec.Spec.Collectors, spec.Spec.Analyzers)
-		if warning != nil {
+	for _, spec := range appPreflightsForValidation(kinds) {
+		if warning := validatePreflightSpecItems(spec.Spec.Collectors, spec.Spec.Analyzers); warning != nil {
 			return warning
 		}
 	}
@@ -31,6 +30,31 @@ func validatePreflight(kinds *loader.TroubleshootKinds) *types.ExitCodeWarning {
 	}
 
 	return nil
+}
+
+func appPreflightsForValidation(kinds *loader.TroubleshootKinds) []v1beta2.Preflight {
+	if len(kinds.PreflightDocuments) == 0 {
+		return kinds.PreflightsV1Beta2
+	}
+	specs := make([]v1beta2.Preflight, 0, len(kinds.PreflightDocuments))
+	for _, doc := range kinds.PreflightDocuments {
+		if doc.V1Beta2 != nil {
+			specs = append(specs, *doc.V1Beta2)
+			continue
+		}
+		source := doc.V1Beta3
+		spec := v1beta2.Preflight{Spec: v1beta2.PreflightSpec{
+			UploadResultsTo: source.Spec.UploadResultsTo,
+			Analyzers:       source.Spec.Analyzers,
+		}}
+		for _, collector := range source.Spec.Collectors {
+			if collector != nil {
+				spec.Spec.Collectors = append(spec.Spec.Collectors, &collector.Collect)
+			}
+		}
+		specs = append(specs, spec)
+	}
+	return concatAppPreflights(specs)
 }
 
 // validatePreflightSpecItems validates the preflight spec items and returns a warning if there are any

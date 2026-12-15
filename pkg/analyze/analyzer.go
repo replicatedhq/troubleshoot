@@ -24,6 +24,9 @@ import (
 
 const FILE_NOT_COLLECTED = "fileNotCollected"
 
+// ErrNoCollectedFiles indicates that no collected files matched a lookup.
+var ErrNoCollectedFiles = errors.New("File not found")
+
 type AnalyzeResult struct {
 	IsPass bool
 	IsFail bool

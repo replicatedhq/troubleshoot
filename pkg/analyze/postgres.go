@@ -1,9 +1,11 @@
 package analyzer
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"path"
+	"strings"
 
 	"github.com/pkg/errors"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
@@ -64,78 +66,45 @@ func (a *AnalyzePostgres) analyzePostgres(analyzer *troubleshootv1beta2.Database
 		IconURI: "https://troubleshoot.sh/images/analyzer-icons/postgres-analyze.svg",
 	}
 
+	// The collector returns an empty version on a connection error and
+	// "Unknown" when it cannot parse the server's version string.
+	missingVersion := databaseConnection.Version == "" || databaseConnection.Version == "Unknown"
+	versionUnavailable := false
 	for _, outcome := range analyzer.Outcomes {
-		if outcome.Fail != nil {
-			if outcome.Fail.When == "" {
-				result.IsFail = true
-				result.Message = outcome.Fail.Message
-				result.URI = outcome.Fail.URI
-
-				return result, nil
-			}
-
-			isMatch, err := compareDatabaseConditionalToActual(outcome.Fail.When, &databaseConnection)
-			if err != nil {
-				return result, errors.Wrap(err, "failed to compare postgres database conditional")
-			}
-
-			if isMatch {
-
-				if databaseConnection.Error != "" {
-					result.Message = outcome.Fail.Message + " " + databaseConnection.Error
-				} else {
-					result.Message = outcome.Fail.Message
-				}
-
-				result.IsFail = true
-				result.URI = outcome.Fail.URI
-
-				return result, nil
-			}
-		} else if outcome.Warn != nil {
-			if outcome.Warn.When == "" {
-				result.IsWarn = true
-				result.Message = outcome.Warn.Message
-				result.URI = outcome.Warn.URI
-
-				return result, nil
-			}
-
-			isMatch, err := compareDatabaseConditionalToActual(outcome.Warn.When, &databaseConnection)
-			if err != nil {
-				return result, errors.Wrap(err, "failed to compare postgres database conditional")
-			}
-
-			if isMatch {
-				result.IsWarn = true
-				result.Message = outcome.Warn.Message
-				result.URI = outcome.Warn.URI
-
-				return result, nil
-			}
-		} else if outcome.Pass != nil {
-			if outcome.Pass.When == "" {
-				result.IsPass = true
-				result.Message = outcome.Pass.Message
-				result.URI = outcome.Pass.URI
-
-				return result, nil
-			}
-
-			isMatch, err := compareDatabaseConditionalToActual(outcome.Pass.When, &databaseConnection)
-			if err != nil {
-				return result, errors.Wrap(err, "failed to compare postgres database conditional")
-			}
-
-			if isMatch {
-				result.IsPass = true
-				result.Message = outcome.Pass.Message
-				result.URI = outcome.Pass.URI
-
-				return result, nil
-			}
+		condition := cmp.Or(outcome.Fail, outcome.Warn, outcome.Pass)
+		if condition == nil {
+			continue
 		}
-	}
+		if condition.When != "" {
+			// Still honor explicit connection outcomes before a default pass.
+			if missingVersion && strings.HasPrefix(strings.TrimSpace(condition.When), "version ") {
+				versionUnavailable = true
+				continue
+			}
+			match, err := compareDatabaseConditionalToActual(condition.When, &databaseConnection)
+			if err != nil {
+				return result, errors.Wrap(err, "failed to compare postgres database conditional")
+			}
+			if !match {
+				continue
+			}
+		} else if versionUnavailable {
+			break
+		}
 
+		result.IsFail = condition == outcome.Fail
+		result.IsWarn = condition == outcome.Warn
+		result.IsPass = condition == outcome.Pass
+		result.Message = condition.Message
+		result.URI = condition.URI
+		if result.IsFail && condition.When != "" && databaseConnection.Error != "" {
+			result.Message += " " + databaseConnection.Error
+		}
+		return result, nil
+	}
+	if versionUnavailable {
+		result.IsFail = true
+		result.Message = "Cannot check the PostgreSQL version. Verify the database connection and server version."
+	}
 	return result, nil
 }

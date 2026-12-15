@@ -1564,16 +1564,13 @@ func crsV1beta(
 	return customResources, errorList
 }
 
-func imagePullSecrets(ctx context.Context, client *kubernetes.Clientset, namespaces []string) (map[string][]byte, map[string]string) {
+func imagePullSecrets(ctx context.Context, client kubernetes.Interface, namespaces []string) (map[string][]byte, map[string]string) {
 	imagePullSecrets := make(map[string][]byte)
 	errors := make(map[string]string)
 
-	// better than vendoring in.... kubernetes
-	type DockerConfigEntry struct {
-		Auth string `json:"auth"`
-	}
+	// Decode each registry independently so a malformed entry doesn't hide valid ones.
 	type DockerConfigJSON struct {
-		Auths map[string]DockerConfigEntry `json:"auths"`
+		Auths map[string]json.RawMessage `json:"auths"`
 	}
 
 	for _, namespace := range namespaces {
@@ -1588,32 +1585,70 @@ func imagePullSecrets(ctx context.Context, client *kubernetes.Clientset, namespa
 				continue
 			}
 
+			secretKey := namespace + "/" + secret.Name
 			dockerConfigJSON := DockerConfigJSON{}
 			if err := json.Unmarshal(secret.Data[corev1.DockerConfigJsonKey], &dockerConfigJSON); err != nil {
-				errors[fmt.Sprintf("%s/%s", namespace, secret.Name)] = err.Error()
+				errors[secretKey] = err.Error()
 				continue
 			}
 
-			for registry, registryAuth := range dockerConfigJSON.Auths {
-				decoded, err := base64.StdEncoding.DecodeString(registryAuth.Auth)
+			usernames := make(map[string]string, len(dockerConfigJSON.Auths))
+			for registry, entry := range dockerConfigJSON.Auths {
+				username, err := imagePullSecretUsername(entry)
 				if err != nil {
-					errors[fmt.Sprintf("%s/%s/%s", namespace, secret.Name, registry)] = err.Error()
+					errors[secretKey+"/"+registry] = err.Error()
 					continue
 				}
-
-				registryAndUsername := make(map[string]string)
-				registryAndUsername[registry] = strings.Split(string(decoded), ":")[0]
-				b, err := json.Marshal(registryAndUsername)
-				if err != nil {
-					errors[fmt.Sprintf("%s/%s/%s", namespace, secret.Name, registry)] = err.Error()
-					continue
-				}
-				imagePullSecrets[fmt.Sprintf("%s/%s.json", namespace, secret.Name)] = b
+				usernames[registry] = username
 			}
+			if len(usernames) == 0 {
+				continue
+			}
+
+			b, err := json.Marshal(usernames)
+			if err != nil {
+				errors[secretKey] = err.Error()
+				continue
+			}
+			imagePullSecrets[secretKey+".json"] = b
 		}
 	}
 
 	return imagePullSecrets, errors
+}
+
+func imagePullSecretUsername(data json.RawMessage) (string, error) {
+	var entry *struct {
+		Auth     string `json:"auth"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.Unmarshal(data, &entry); err != nil || entry == nil {
+		return "", fmt.Errorf("invalid registry credentials")
+	}
+	if entry.Auth == "" {
+		// Docker credential stores can leave empty registry stubs in auths.
+		if entry.Username == "" && entry.Password == "" {
+			return "", fmt.Errorf("missing registry credentials")
+		}
+		return entry.Username, nil
+	}
+
+	// Kubernetes accepts both padded and unpadded auth values.
+	encoding := base64.RawStdEncoding
+	if strings.HasSuffix(strings.TrimSpace(entry.Auth), "=") {
+		encoding = base64.StdEncoding
+	}
+	decoded, err := encoding.DecodeString(entry.Auth)
+	if err != nil {
+		return "", err
+	}
+	// A malformed auth value may be a bare token. Never save it as a username.
+	username, password, ok := bytes.Cut(decoded, []byte(":"))
+	if !ok || (len(username) == 0 && len(password) == 0) {
+		return "", fmt.Errorf("invalid auth format, expected username:password")
+	}
+	return string(username), nil
 }
 
 func limitRanges(ctx context.Context, client *kubernetes.Clientset, namespaces []string) (map[string][]byte, map[string]string) {
