@@ -39,7 +39,8 @@ func TestCheckAndUpdateOffline(t *testing.T) {
 
 		start := time.Now()
 		require.NoError(t, checkAndUpdate(t.Context(), opts, "v1.0.0"))
-		require.Equal(t, 2*time.Second, time.Since(start))
+		require.Equal(t, time.Second, time.Since(start))
+		require.Zero(t, opts.HTTPClient.Timeout)
 		require.Empty(t, output.String())
 	})
 }
@@ -51,7 +52,7 @@ func TestLookupAndDownloadHaveSeparateBudgets(t *testing.T) {
 		opts.HTTPClient = opts.client()
 		opts.HTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Host == "api.github.com" {
-				time.Sleep(1500 * time.Millisecond)
+				time.Sleep(750 * time.Millisecond)
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v1.2.3"}`))}, nil
 			}
 			return waitForCancellation(req)
@@ -79,14 +80,14 @@ func TestLookupTimeoutCoversRedirectsAndBody(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Path != "/redirect" {
-				time.Sleep(time.Second)
+				time.Sleep(500 * time.Millisecond)
 				return &http.Response{
 					StatusCode: http.StatusFound,
 					Header:     http.Header{"Location": {"/redirect"}},
 					Body:       http.NoBody,
 				}, nil
 			}
-			time.Sleep(500 * time.Millisecond)
+			time.Sleep(250 * time.Millisecond)
 			body := io.MultiReader(strings.NewReader(`{"tag_name":"v1.`), stalledBody{req.Context()})
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
 		})}
@@ -94,7 +95,7 @@ func TestLookupTimeoutCoversRedirectsAndBody(t *testing.T) {
 		start := time.Now()
 		_, err := getLatestTag(t.Context(), Options{HTTPClient: client}, defaultRepo)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.Equal(t, 2*time.Second, time.Since(start))
+		require.Equal(t, time.Second, time.Since(start))
 	})
 }
 
@@ -107,8 +108,9 @@ func TestLookupHonorsCallerLimits(t *testing.T) {
 		want          time.Duration
 		wantErr       error
 	}{
-		{"client timeout", time.Second, time.Minute, false, time.Second, context.DeadlineExceeded},
-		{"parent deadline", time.Minute, time.Second, false, time.Second, context.DeadlineExceeded},
+		{"longer client timeout", time.Minute, time.Minute, false, time.Second, context.DeadlineExceeded},
+		{"shorter client timeout", 250 * time.Millisecond, time.Minute, false, 250 * time.Millisecond, context.DeadlineExceeded},
+		{"parent deadline", time.Minute, 250 * time.Millisecond, false, 250 * time.Millisecond, context.DeadlineExceeded},
 		{"parent cancellation", time.Minute, time.Minute, true, 0, context.Canceled},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

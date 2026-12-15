@@ -160,17 +160,20 @@ func isConnectivityError(err error) bool {
 }
 
 func getLatestTag(ctx context.Context, o Options, repo string) (string, error) {
-	// Limit the entire startup check, including redirects and reading the body.
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
 	// Use GitHub REST to retrieve latest release. No auth; subject to rate limits.
 	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
-	resp, err := o.client().Do(req)
+
+	// Match the Replicated CLI's one-second update check. Copy the client so
+	// the lookup never changes the timeout for downloads or other callers.
+	client := *o.client()
+	if client.Timeout <= 0 || client.Timeout > time.Second {
+		client.Timeout = time.Second
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
