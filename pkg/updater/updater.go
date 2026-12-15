@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	hv "github.com/hashicorp/go-version"
 	"github.com/replicatedhq/troubleshoot/pkg/updater/pkgmgr"
 	"github.com/replicatedhq/troubleshoot/pkg/version"
+	"k8s.io/klog/v2"
 )
 
 const defaultRepo = "replicatedhq/troubleshoot"
@@ -51,6 +53,10 @@ func (o *Options) client() *http.Client {
 // If the binary was installed via a package manager (brew, krew), it will display the
 // appropriate upgrade command instead of performing the update.
 func CheckAndUpdate(ctx context.Context, o Options) error {
+	return checkAndUpdate(ctx, o, version.Version())
+}
+
+func checkAndUpdate(ctx context.Context, o Options, currentVersion string) error {
 	if o.Skip {
 		return nil
 	}
@@ -62,7 +68,7 @@ func CheckAndUpdate(ctx context.Context, o Options) error {
 		repo = defaultRepo
 	}
 
-	current := strings.TrimPrefix(version.Version(), "v")
+	current := strings.TrimPrefix(currentVersion, "v")
 	if current == "" {
 		// If version is unknown (dev builds), do not auto-update
 		return nil
@@ -70,8 +76,8 @@ func CheckAndUpdate(ctx context.Context, o Options) error {
 
 	latestTag, err := getLatestTag(ctx, o, repo)
 	if err != nil {
-		// Non-fatal: don't block command on update check failure
-		if o.Printf != nil {
+		// A blocked GitHub connection is expected in offline environments.
+		if o.Printf != nil && (!isConnectivityError(err) || klog.V(2).Enabled()) {
 			o.Printf("Skipping auto-update (failed to check latest): %v\n", err)
 		}
 		return nil
@@ -139,10 +145,34 @@ func CheckAndUpdate(ctx context.Context, o Options) error {
 	return nil
 }
 
+func isConnectivityError(err error) bool {
+	var opErr *net.OpError
+	// net/http wraps both dial errors and TLS failures for HTTPS proxies.
+	// Only suppress the underlying connectivity failure.
+	if errors.As(err, &opErr) && opErr.Op == "proxyconnect" {
+		err = opErr.Err
+	}
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &opErr) && opErr.Op == "dial") || errors.As(err, &dnsErr) ||
+		(errors.As(err, &netErr) && netErr.Timeout())
+}
+
 func getLatestTag(ctx context.Context, o Options, repo string) (string, error) {
 	// Use GitHub REST to retrieve latest release. No auth; subject to rate limits.
 	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
-	resp, err := o.client().Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+
+	// Copy the client so the shorter timeout applies only to the update check.
+	client := *o.client()
+	if client.Timeout <= 0 || client.Timeout > time.Second {
+		client.Timeout = time.Second
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
