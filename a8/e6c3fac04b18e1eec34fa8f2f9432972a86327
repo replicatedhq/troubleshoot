@@ -1,0 +1,23 @@
+cmd/troubleshoot/cli/redact_test.go
+  s_265929e1e274ac::t_07dcc90244afb3 8,15-66
+pkg/collect/redact.go
+  s_265929e1e274ac::t_06410be60ffba5 58-135,140-143,145-146,148,152,155,157,160-162,176,234,257-261,267
+pkg/redact/redact.go
+  s_265929e1e274ac::t_abc8d10366f7f7 7,107-113,118,160,169,209,233,236-240,264,536
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a8e6c3fac04b18e1eec34fa8f2f9432972a86327",
+  "prompts": {},
+  "sessions": {
+    "s_265929e1e274ac": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27b9d-fb0d-7931-8490-0e95f7156473",
+        "model": "unknown"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
