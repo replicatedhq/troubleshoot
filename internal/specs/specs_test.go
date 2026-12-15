@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -302,4 +303,88 @@ spec:
 	require.Len(t, kinds.PreflightsV1Beta2, 1)
 	require.Len(t, kinds.PreflightsV1Beta2[0].Spec.Collectors, 1)
 	require.NotNil(t, kinds.PreflightsV1Beta2[0].Spec.Collectors[0].Ceph)
+}
+
+func TestEmbeddedPreflightURIReplacesStubWithFirstApplicationPreflight(t *testing.T) {
+	const referenced = `apiVersion: troubleshoot.sh/v1beta3
+kind: Preflight
+metadata:
+  name: referenced-preflight
+spec:
+  collectors:
+    - postgres:
+        uri:
+          valueFrom:
+            secretKeyRef:
+              name: database
+              key: uri
+`
+	const legacy = `apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+metadata:
+  name: legacy-preflight
+spec:
+  collectors:
+    - ceph: {}
+`
+	for _, test := range []struct {
+		name          string
+		body          string
+		wantReference bool
+	}{
+		{name: "referenced first", body: referenced + "---\n" + legacy, wantReference: true},
+		{name: "legacy first", body: legacy + "---\n" + referenced},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, test.body)
+			}))
+			t.Cleanup(server.Close)
+			kinds, err := loader.LoadSpecs(context.Background(), loader.LoadOptions{
+				PreflightsOnly: true,
+				RawSpec: fmt.Sprintf(`apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+metadata: {name: stub}
+spec:
+  uri: %s
+  collectors:
+    - dns: {}
+---
+%s`, server.URL, legacy),
+			})
+			require.NoError(t, err)
+			LoadAdditionalPreflightSpecFromURIs(context.Background(), kinds)
+			require.NoError(t, kinds.SkippedPreflights)
+			require.Len(t, kinds.PreflightDocuments, 2)
+			first := kinds.PreflightDocuments[0]
+			if test.wantReference {
+				require.Nil(t, first.V1Beta2)
+				require.NotNil(t, first.V1Beta3)
+				require.Equal(t, "referenced-preflight", first.V1Beta3.Name)
+				require.Len(t, first.V1Beta3.Spec.Collectors, 1)
+				require.NotNil(t, first.V1Beta3.Spec.Collectors[0].Postgres)
+			} else {
+				require.Nil(t, first.V1Beta3)
+				require.NotNil(t, first.V1Beta2)
+				require.Equal(t, "legacy-preflight", first.V1Beta2.Name)
+				require.Len(t, first.V1Beta2.Spec.Collectors, 1)
+				require.NotNil(t, first.V1Beta2.Spec.Collectors[0].Ceph)
+			}
+			require.Equal(t, "legacy-preflight", kinds.PreflightDocuments[1].V1Beta2.Name)
+
+			direct, err := LoadPreflightsFromCLIArgs(context.Background(), nil, []string{server.URL}, viper.New())
+			require.NoError(t, err)
+			require.Len(t, direct.PreflightDocuments, 2)
+			require.Equal(t, first, direct.PreflightDocuments[0])
+			require.Equal(t, test.wantReference, direct.PreflightDocuments[1].V1Beta2 != nil)
+
+			later := t.TempDir() + "/later.yaml"
+			require.NoError(t, os.WriteFile(later, []byte(strings.Replace(legacy, "legacy-preflight", "later", 1)), 0600))
+			combined, err := LoadPreflightsFromCLIArgs(context.Background(), nil, []string{server.URL, later}, viper.New())
+			require.NoError(t, err)
+			require.Len(t, combined.PreflightDocuments, 3)
+			require.Equal(t, direct.PreflightDocuments, combined.PreflightDocuments[:2])
+			require.Equal(t, "later", combined.PreflightDocuments[2].V1Beta2.Name)
+		})
+	}
 }

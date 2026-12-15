@@ -2,7 +2,10 @@ package loader
 
 import (
 	"context"
+	"encoding/json"
+	stderrors "errors"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -41,8 +44,8 @@ type LoadOptions struct {
 	RawSpecs []string
 	RawSpec  string
 
-	// If true, the loader will return an error if any of the specs are not valid
-	// else the invalid specs will be ignored
+	// Strict fails on the first invalid document. Otherwise invalid documents
+	// are generally skipped. See PreflightsOnly for the empty-result case.
 	Strict bool
 
 	// Client is the kubernetes client used for resolving v1beta3 StringOrValueFrom fields
@@ -52,6 +55,13 @@ type LoadOptions struct {
 	// Namespace is the default namespace for resolving v1beta3 secret references
 	// Defaults to "default" if not provided
 	Namespace string
+
+	// PreflightsOnly loads application preflights into PreflightDocuments
+	// and host preflights into HostPreflightsV1Beta2. Database references
+	// remain unresolved until execution. If a v1beta3 Preflight fails to
+	// convert or decode and no preflight loads, the loader returns a spec
+	// error even in non-strict mode.
+	PreflightsOnly bool
 }
 
 // TODO: Additional requirements needed in this package
@@ -72,8 +82,7 @@ type LoadOptions struct {
 // If Secrets or ConfigMaps are found, they are parsed and the support bundle, redactor
 // or preflight spec extracted from them. All other yaml documents will be ignored.
 //
-// If the `Strict` flag is set to true, this function will return an error if any of
-// the documents are not valid, else the invalid documents will be ignored.
+// See LoadOptions.Strict and LoadOptions.PreflightsOnly for invalid documents.
 func LoadSpecs(ctx context.Context, opt LoadOptions) (*TroubleshootKinds, error) {
 	opt.RawSpecs = append(opt.RawSpecs, opt.RawSpec)
 
@@ -84,10 +93,11 @@ func LoadSpecs(ctx context.Context, opt LoadOptions) (*TroubleshootKinds, error)
 	}
 
 	l := specLoader{
-		strict:    opt.Strict,
-		client:    opt.Client,
-		namespace: namespace,
-		ctx:       ctx,
+		strict:         opt.Strict,
+		client:         opt.Client,
+		namespace:      namespace,
+		ctx:            ctx,
+		preflightsOnly: opt.PreflightsOnly,
 	}
 
 	return l.loadFromStrings(opt.RawSpecs...)
@@ -99,9 +109,27 @@ type TroubleshootKinds struct {
 	HostCollectorsV1Beta2   []troubleshootv1beta2.HostCollector
 	HostPreflightsV1Beta2   []troubleshootv1beta2.HostPreflight
 	PreflightsV1Beta2       []troubleshootv1beta2.Preflight
+	PreflightDocuments      []PreflightDocument
+	SkippedPreflights       error `json:"-" yaml:"-"` // Sanitized errors for checks skipped during loading.
 	RedactorsV1Beta2        []troubleshootv1beta2.Redactor
 	RemoteCollectorsV1Beta2 []troubleshootv1beta2.RemoteCollector
 	SupportBundlesV1Beta2   []troubleshootv1beta2.SupportBundle
+}
+
+// PreflightDocument holds one application preflight in input order. Exactly
+// one version is set. Keeping both versions in one list preserves which spec
+// supplies the name and the order of collectors when documents are combined.
+type PreflightDocument struct {
+	V1Beta2    *troubleshootv1beta2.Preflight
+	V1Beta3    *troubleshootv1beta3.Preflight
+	InvalidURI error // A malformed PostgreSQL URI was cleared for per-check reporting.
+}
+
+func (doc PreflightDocument) MarshalJSON() ([]byte, error) {
+	if doc.V1Beta3 != nil {
+		return json.Marshal(doc.V1Beta3)
+	}
+	return json.Marshal(doc.V1Beta2)
 }
 
 func (kinds *TroubleshootKinds) IsEmpty() bool {
@@ -114,6 +142,7 @@ func (kinds *TroubleshootKinds) Len() int {
 		len(kinds.HostCollectorsV1Beta2) +
 		len(kinds.HostPreflightsV1Beta2) +
 		len(kinds.PreflightsV1Beta2) +
+		len(kinds.PreflightDocuments) +
 		len(kinds.RedactorsV1Beta2) +
 		len(kinds.RemoteCollectorsV1Beta2) +
 		len(kinds.SupportBundlesV1Beta2)
@@ -125,6 +154,8 @@ func (kinds *TroubleshootKinds) Add(other *TroubleshootKinds) {
 	kinds.HostCollectorsV1Beta2 = append(kinds.HostCollectorsV1Beta2, other.HostCollectorsV1Beta2...)
 	kinds.HostPreflightsV1Beta2 = append(kinds.HostPreflightsV1Beta2, other.HostPreflightsV1Beta2...)
 	kinds.PreflightsV1Beta2 = append(kinds.PreflightsV1Beta2, other.PreflightsV1Beta2...)
+	kinds.PreflightDocuments = append(kinds.PreflightDocuments, other.PreflightDocuments...)
+	kinds.SkippedPreflights = stderrors.Join(kinds.SkippedPreflights, other.SkippedPreflights)
 	kinds.RedactorsV1Beta2 = append(kinds.RedactorsV1Beta2, other.RedactorsV1Beta2...)
 	kinds.RemoteCollectorsV1Beta2 = append(kinds.RemoteCollectorsV1Beta2, other.RemoteCollectorsV1Beta2...)
 	kinds.SupportBundlesV1Beta2 = append(kinds.SupportBundlesV1Beta2, other.SupportBundlesV1Beta2...)
@@ -162,10 +193,11 @@ func NewTroubleshootKinds() *TroubleshootKinds {
 }
 
 type specLoader struct {
-	strict    bool
-	client    kubernetes.Interface
-	namespace string
-	ctx       context.Context
+	strict         bool
+	client         kubernetes.Interface
+	namespace      string
+	ctx            context.Context
+	preflightsOnly bool
 }
 
 // loadFromStrings accepts a list of strings (exploded) which should be yaml documents
@@ -240,10 +272,16 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, error) {
 	kinds := NewTroubleshootKinds()
 
-	for _, doc := range splitdocs {
+	for index, doc := range splitdocs {
 		// Check if this is a v1beta3 spec
 		var parsed parsedDoc
-		if err := yaml.Unmarshal([]byte(doc), &parsed); err == nil && parsed.APIVersion == constants.Troubleshootv1beta3Kind {
+		err := yaml.Unmarshal([]byte(doc), &parsed)
+		// Helm output can include support bundles alongside preflights. Avoid
+		// resolving references or fetching additional specs for unrelated kinds.
+		if err == nil && l.preflightsOnly && parsed.Kind != "Preflight" && parsed.Kind != "HostPreflight" {
+			continue
+		}
+		if err == nil && parsed.APIVersion == constants.Troubleshootv1beta3Kind {
 			// Only handle v1beta3 SupportBundle specially (to resolve valueFrom and convert)
 			if parsed.Kind == "SupportBundle" {
 				if err := l.loadV1Beta3Spec(doc, kinds); err != nil {
@@ -257,25 +295,42 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 			// v1beta3->v1beta2 conversion path below to preserve prior behavior.
 		}
 
-		// Handle v1beta2 and v1beta1 specs
+		v3Preflight := l.preflightsOnly && parsed.APIVersion == constants.Troubleshootv1beta3Kind && parsed.Kind == "Preflight"
 		converted, err := docrewrite.ConvertToV1Beta2([]byte(doc))
+		var obj runtime.Object
+		var invalidURI error
 		if err != nil {
-			if !l.strict {
-				continue
+			if v3Preflight {
+				err = errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: cannot convert to v1beta2, check the spelling and case of apiVersion and the rendered YAML", index+1)
+			} else if l.strict {
+				err = errors.Wrapf(err, "failed to convert doc to troubleshoot.sh/v1beta2 kind: '\n%s'", doc)
 			}
-			return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES,
-				errors.Wrapf(err, "failed to convert doc to troubleshoot.sh/v1beta2 kind: '\n%s'", doc),
-			)
+		} else {
+			obj, _, err = decoder.Decode(converted, nil, nil)
+			// Preserve the legacy path for scalar-only preflights. Decode
+			// references without looking up their values until execution.
+			if err != nil && v3Preflight {
+				obj, _, err = decoder.Decode([]byte(doc), nil, nil)
+				if err != nil {
+					err = describePreflightDecodeError(index+1, err)
+				}
+			} else if err != nil && l.strict {
+				err = errors.Wrapf(err, "failed to decode '%s'", converted)
+			}
 		}
-
-		obj, _, err := decoder.Decode([]byte(converted), nil, nil)
-		if err != nil {
-			if !l.strict {
-				continue
+		if err != nil && !l.strict && v3Preflight && converted != nil {
+			if recovered := recoverPostgresURIs(doc); recovered != nil {
+				obj, invalidURI, err = recovered, err, nil
 			}
-			return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES,
-				errors.Wrapf(err, "failed to decode '%s'", converted),
-			)
+		}
+		if err != nil {
+			if v3Preflight {
+				kinds.SkippedPreflights = stderrors.Join(kinds.SkippedPreflights, err)
+			}
+			if l.strict {
+				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
+			}
+			continue
 		}
 
 		switch spec := obj.(type) {
@@ -287,8 +342,18 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 			kinds.HostCollectorsV1Beta2 = append(kinds.HostCollectorsV1Beta2, *spec)
 		case *troubleshootv1beta2.HostPreflight:
 			kinds.HostPreflightsV1Beta2 = append(kinds.HostPreflightsV1Beta2, *spec)
+		case *troubleshootv1beta3.Preflight:
+			spec.Spec.Collectors = nonNilItems(spec.Spec.Collectors)
+			spec.Spec.Analyzers = nonNilItems(spec.Spec.Analyzers)
+			kinds.PreflightDocuments = append(kinds.PreflightDocuments, PreflightDocument{V1Beta3: spec, InvalidURI: invalidURI})
 		case *troubleshootv1beta2.Preflight:
-			kinds.PreflightsV1Beta2 = append(kinds.PreflightsV1Beta2, *spec)
+			if l.preflightsOnly {
+				spec.Spec.Collectors = nonNilItems(spec.Spec.Collectors)
+				spec.Spec.Analyzers = nonNilItems(spec.Spec.Analyzers)
+				kinds.PreflightDocuments = append(kinds.PreflightDocuments, PreflightDocument{V1Beta2: spec})
+			} else {
+				kinds.PreflightsV1Beta2 = append(kinds.PreflightsV1Beta2, *spec)
+			}
 		case *troubleshootv1beta2.Redactor:
 			kinds.RedactorsV1Beta2 = append(kinds.RedactorsV1Beta2, *spec)
 		case *troubleshootv1beta2.RemoteCollector:
@@ -300,9 +365,61 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 		}
 	}
 
+	// Let unrelated preflights run, but don't turn a malformed preflight
+	// into a successful run with no checks.
+	if kinds.SkippedPreflights != nil && kinds.IsEmpty() {
+		return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, kinds.SkippedPreflights)
+	}
+
 	klog.V(2).Infof("Loaded %d troubleshoot specs successfully", kinds.Len())
 
 	return kinds, nil
+}
+
+// Retry only when clearing malformed PostgreSQL URIs makes the whole
+// document valid. The empty URI follows the normal per-check failure path.
+func recoverPostgresURIs(doc string) *troubleshootv1beta3.Preflight {
+	var raw map[string]any
+	if yaml.Unmarshal([]byte(doc), &raw) != nil {
+		return nil
+	}
+	spec, _ := raw["spec"].(map[string]any)
+	collectors, _ := spec["collectors"].([]any)
+	changed := false
+	for _, item := range collectors {
+		collector, _ := item.(map[string]any)
+		pg, _ := collector["postgres"].(map[string]any)
+		data, err := json.Marshal(pg["uri"])
+		if err == nil && json.Unmarshal(data, &troubleshootv1beta3.StringOrValueFrom{}) != nil {
+			pg["uri"] = ""
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	data, err := json.Marshal(raw)
+	var recovered troubleshootv1beta3.Preflight
+	if err != nil || json.Unmarshal(data, &recovered) != nil {
+		return nil
+	}
+	return &recovered
+}
+
+// A conditional template can leave a null list entry. Skip these before
+// validation and collection, which expect concrete checks.
+func nonNilItems[T any](items []*T) []*T {
+	return slices.DeleteFunc(items, func(item *T) bool { return item == nil })
+}
+
+func describePreflightDecodeError(document int, err error) error {
+	// Decoder error text and the rendered document can include literal
+	// credentials. Use only the schema field, when available, and the position.
+	var typeError *json.UnmarshalTypeError
+	if errors.As(err, &typeError) && typeError.Field != "" {
+		return errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: check the type of %q", document, typeError.Field)
+	}
+	return errors.Errorf("invalid v1beta3 Preflight in Troubleshoot document %d: check the rendered field names and types", document)
 }
 
 // loadV1Beta3Spec handles loading and resolving v1beta3 specs
@@ -374,51 +491,12 @@ func v1beta3SpecRequiresClient(spec *troubleshootv1beta3.SupportBundleSpec) bool
 		}
 
 		// Database collectors
-		if c.Postgres != nil && databaseRequiresClient(c.Postgres) {
-			return true
-		}
-		if c.Mysql != nil && databaseRequiresClient(c.Mysql) {
-			return true
-		}
-		if c.Mssql != nil && databaseRequiresClient(c.Mssql) {
-			return true
-		}
-		if c.Redis != nil && databaseRequiresClient(c.Redis) {
-			return true
-		}
-		if c.ClickHouse != nil && databaseRequiresClient(c.ClickHouse) {
+		if c.Postgres.RequiresClient() || c.Mysql.RequiresClient() || c.Mssql.RequiresClient() || c.Redis.RequiresClient() || c.ClickHouse.RequiresClient() {
 			return true
 		}
 	}
 
 	return false
-}
-
-func databaseRequiresClient(db *troubleshootv1beta3.Database) bool {
-	if db == nil {
-		return false
-	}
-
-	if stringOrValueFromHasRef(db.URI) {
-		return true
-	}
-
-	if db.TLS != nil {
-		if stringOrValueFromHasRef(db.TLS.CACert) ||
-			stringOrValueFromHasRef(db.TLS.ClientCert) ||
-			stringOrValueFromHasRef(db.TLS.ClientKey) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func stringOrValueFromHasRef(s troubleshootv1beta3.StringOrValueFrom) bool {
-	if s.ValueFrom == nil {
-		return false
-	}
-	return s.ValueFrom.SecretKeyRef != nil || s.ValueFrom.ConfigMapKeyRef != nil
 }
 
 func isSecret(parsedDocHead parsedDoc) bool {

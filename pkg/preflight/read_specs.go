@@ -3,6 +3,7 @@ package preflight
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -41,23 +42,42 @@ func readSpecs(args []string) (*loader.TroubleshootKinds, error) {
 	}()
 
 	ctx := context.Background()
-	kinds, err := specs.LoadFromCLIArgs(ctx, client, processedArgs, viper.GetViper())
+	kinds, err := specs.LoadPreflightsFromCLIArgs(ctx, client, processedArgs, viper.GetViper())
 	if err != nil {
 		return nil, err
 	}
 
-	// Load additional specs from URIs
-	// only when no-uri flag is not set
 	if !viper.GetBool("no-uri") {
-		specs.LoadAdditionalSpecFromURIs(ctx, kinds)
+		specs.LoadAdditionalPreflightSpecFromURIs(ctx, kinds)
 	}
 
-	ret := loader.NewTroubleshootKinds()
+	// Preserve the legacy concatenated dry run when every document can be
+	// represented as v1beta2. Mixed inputs stay in order until execution.
+	if !slices.ContainsFunc(kinds.PreflightDocuments, func(doc loader.PreflightDocument) bool { return doc.V1Beta3 != nil }) {
+		for _, doc := range kinds.PreflightDocuments {
+			kinds.PreflightsV1Beta2 = append(kinds.PreflightsV1Beta2, *doc.V1Beta2)
+		}
+		kinds.PreflightDocuments = nil
+		kinds.PreflightsV1Beta2 = concatAppPreflights(kinds.PreflightsV1Beta2)
+	}
 
-	// Concatenate all preflight inclusterSpecs that don't have an upload destination
+	var hostSpec *troubleshootv1beta2.HostPreflight
+	for _, v := range kinds.HostPreflightsV1Beta2 {
+		v := v // https://golang.org/doc/faq#closures_and_goroutines
+		hostSpec = ConcatHostPreflightSpec(hostSpec, &v)
+	}
+	if hostSpec != nil {
+		kinds.HostPreflightsV1Beta2 = []troubleshootv1beta2.HostPreflight{*hostSpec}
+	}
+
+	return kinds, nil
+}
+
+// Concatenate cluster preflights without an upload destination.
+func concatAppPreflights(specs []troubleshootv1beta2.Preflight) []troubleshootv1beta2.Preflight {
 	inclusterSpecs := []troubleshootv1beta2.Preflight{}
 	var concatenatedSpec *troubleshootv1beta2.Preflight
-	for _, v := range kinds.PreflightsV1Beta2 {
+	for _, v := range specs {
 		v := v // https://golang.org/doc/faq#closures_and_goroutines
 		if v.Spec.UploadResultsTo == "" {
 			concatenatedSpec = ConcatPreflightSpec(concatenatedSpec, &v)
@@ -69,18 +89,7 @@ func readSpecs(args []string) (*loader.TroubleshootKinds, error) {
 	if concatenatedSpec != nil {
 		inclusterSpecs = append(inclusterSpecs, *concatenatedSpec)
 	}
-	ret.PreflightsV1Beta2 = inclusterSpecs
-
-	var hostSpec *troubleshootv1beta2.HostPreflight
-	for _, v := range kinds.HostPreflightsV1Beta2 {
-		v := v // https://golang.org/doc/faq#closures_and_goroutines
-		hostSpec = ConcatHostPreflightSpec(hostSpec, &v)
-	}
-	if hostSpec != nil {
-		ret.HostPreflightsV1Beta2 = []troubleshootv1beta2.HostPreflight{*hostSpec}
-	}
-
-	return ret, nil
+	return inclusterSpecs
 }
 
 // preprocessV1Beta3Specs processes v1beta3 specs with template rendering if values are provided

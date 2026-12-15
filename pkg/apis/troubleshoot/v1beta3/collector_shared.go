@@ -24,6 +24,22 @@ type Database struct {
 	TLS *TLSParams `json:"tls,omitempty" yaml:"tls,omitempty"`
 }
 
+// RequiresClient reports whether converting this database collector needs a
+// Kubernetes client to resolve a Secret or ConfigMap reference.
+func (db *Database) RequiresClient() bool {
+	if db == nil {
+		return false
+	}
+	if requiresClient(db.URI) {
+		return true
+	}
+	return db.TLS != nil && (requiresClient(db.TLS.CACert) || requiresClient(db.TLS.ClientCert) || requiresClient(db.TLS.ClientKey))
+}
+
+func requiresClient(value StringOrValueFrom) bool {
+	return value.Value == nil && value.ValueFrom != nil && (value.ValueFrom.SecretKeyRef != nil || value.ValueFrom.ConfigMapKeyRef != nil)
+}
+
 // TLSParams contains TLS configuration
 // In v1beta3, certificate fields support valueFrom references
 type TLSParams struct {
