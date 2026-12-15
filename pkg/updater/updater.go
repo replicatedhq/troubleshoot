@@ -9,19 +9,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	hv "github.com/hashicorp/go-version"
 	"github.com/replicatedhq/troubleshoot/pkg/updater/pkgmgr"
 	"github.com/replicatedhq/troubleshoot/pkg/version"
+	"k8s.io/klog/v2"
 )
 
-const defaultRepo = "replicatedhq/troubleshoot"
+const (
+	defaultRepo           = "replicatedhq/troubleshoot"
+	lookupConnectTimeout  = 2 * time.Second
+	lookupResponseTimeout = 30 * time.Second
+)
 
 // Options control updater behavior.
 type Options struct {
@@ -33,17 +41,19 @@ type Options struct {
 	CurrentPath string
 	// Skip whether to skip update (effective no-op)
 	Skip bool
-	// HTTPClient optional custom client
+	// HTTPClient optionally supplies a stricter timeout or custom transport.
+	// Custom transports must report httptrace.GotConn to start the 30-second
+	// response timeout. Otherwise the 2-second connection timeout stays active.
 	HTTPClient *http.Client
 	// Printf allows caller to receive status messages (optional)
 	Printf func(string, ...interface{})
 }
 
-func (o *Options) client() *http.Client {
+func (o *Options) client(defaultTimeout time.Duration) *http.Client {
 	if o.HTTPClient != nil {
 		return o.HTTPClient
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return &http.Client{Timeout: defaultTimeout}
 }
 
 // CheckAndUpdate checks GitHub releases for a newer version and, if newer, downloads
@@ -51,6 +61,10 @@ func (o *Options) client() *http.Client {
 // If the binary was installed via a package manager (brew, krew), it will display the
 // appropriate upgrade command instead of performing the update.
 func CheckAndUpdate(ctx context.Context, o Options) error {
+	return checkAndUpdate(ctx, o, version.Version())
+}
+
+func checkAndUpdate(ctx context.Context, o Options, currentVersion string) error {
 	if o.Skip {
 		return nil
 	}
@@ -62,7 +76,7 @@ func CheckAndUpdate(ctx context.Context, o Options) error {
 		repo = defaultRepo
 	}
 
-	current := strings.TrimPrefix(version.Version(), "v")
+	current := strings.TrimPrefix(currentVersion, "v")
 	if current == "" {
 		// If version is unknown (dev builds), do not auto-update
 		return nil
@@ -70,8 +84,8 @@ func CheckAndUpdate(ctx context.Context, o Options) error {
 
 	latestTag, err := getLatestTag(ctx, o, repo)
 	if err != nil {
-		// Non-fatal: don't block command on update check failure
-		if o.Printf != nil {
+		// A blocked GitHub connection is expected in offline environments.
+		if o.Printf != nil && (!isConnectivityError(err) || klog.V(2).Enabled()) {
 			o.Printf("Skipping auto-update (failed to check latest): %v\n", err)
 		}
 		return nil
@@ -139,10 +153,55 @@ func CheckAndUpdate(ctx context.Context, o Options) error {
 	return nil
 }
 
+func isConnectivityError(err error) bool {
+	var opErr *net.OpError
+	// net/http wraps both dial errors and TLS failures for HTTPS proxies.
+	// Only suppress the underlying connectivity failure.
+	if errors.As(err, &opErr) && opErr.Op == "proxyconnect" {
+		err = opErr.Err
+	}
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &opErr) && opErr.Op == "dial") || errors.As(err, &dnsErr) ||
+		(errors.As(err, &netErr) && netErr.Timeout())
+}
+
+// Budget connection acquisition (including DNS, proxy negotiation and TLS)
+// separately from sending the request and reading the entire release response.
+func lookupContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(parent)
+	timer := time.AfterFunc(lookupConnectTimeout, func() { cancel(context.DeadlineExceeded) })
+	var connected sync.Once
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) {
+			// Retries and redirects share the first connection's response budget.
+			connected.Do(func() {
+				if timer.Stop() {
+					timer.Reset(lookupResponseTimeout)
+				}
+			})
+		},
+	}
+	return httptrace.WithClientTrace(ctx, trace), func() {
+		// Trace callbacks can run concurrently or after the request finishes.
+		connected.Do(func() {})
+		timer.Stop()
+		cancel(nil)
+	}
+}
+
 func getLatestTag(ctx context.Context, o Options, repo string) (string, error) {
 	// Use GitHub REST to retrieve latest release. No auth; subject to rate limits.
 	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
-	resp, err := o.client().Get(url)
+	ctx, cancel := lookupContext(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	// The lookup context sets both timeouts. A caller's client may be stricter.
+	resp, err := o.client(0).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -204,7 +263,7 @@ func download(ctx context.Context, o Options, url string) (io.ReadCloser, error)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := o.client().Do(req)
+	resp, err := o.client(30 * time.Second).Do(req)
 	if err != nil {
 		return nil, err
 	}
