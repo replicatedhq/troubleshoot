@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/replicatedhq/troubleshoot/internal/testutils"
+	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/collect"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -238,7 +239,14 @@ func TestExtractTroubleshootBundlePreservesInBoundsAliases(t *testing.T) {
 	t.Setenv(collect.MaxConcurrentRedactorsEnvVar, "1")
 	result, err := collect.CollectorResultFromBundle(destDir)
 	require.NoError(t, err)
-	require.NoError(t, collect.RedactResult(destDir, result, nil))
+	redactors := []*troubleshootv1beta2.Redact{{
+		Removals: troubleshootv1beta2.Removals{Values: []string{"contents"}},
+	}}
+	require.NoError(t, collect.RedactResult(destDir, result, redactors))
+	contents, err = os.ReadFile(filepath.Join(destDir, "alias.txt"))
+	require.NoError(t, err)
+	require.Contains(t, string(contents), "log ")
+	require.NotContains(t, string(contents), "contents")
 	target, err := os.Readlink(filepath.Join(destDir, "alias.txt"))
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join("current", "notes.txt"), target)

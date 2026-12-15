@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,9 +56,13 @@ func maxConcurrentRedactors() int {
 }
 
 func RedactResult(bundlePath string, input CollectorResult, additionalRedactors []*troubleshootv1beta2.Redact) error {
+	hasFileSelectors := slices.ContainsFunc(additionalRedactors, func(redactor *troubleshootv1beta2.Redact) bool {
+		return redactor != nil && (redactor.FileSelector.File != "" || len(redactor.FileSelector.Files) > 0)
+	})
+
 	wg := &sync.WaitGroup{}
 
-	// Error channel to capture errors from goroutines
+	// Each worker reports at most one error, so workers can finish before errors are read.
 	errorCh := make(chan error, len(input))
 	limitCh := make(chan struct{}, maxConcurrentRedactors())
 	defer close(limitCh)
@@ -109,7 +114,10 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 						return
 					}
 					if targetInfo.IsDir() {
-						// The directory's files are already collected by their real paths.
+						// Global redactors already see the directory's files through their real paths.
+						if hasFileSelectors {
+							errorCh <- errors.Errorf("cannot apply file selectors with directory symlink %q (remove the symlink or use only global redactors)", symlink)
+						}
 						return
 					}
 					root, err := filepath.EvalSymlinks(bundlePath)
@@ -234,18 +242,10 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 		}(k, v)
 	}
 
-	go func() {
-		wg.Wait()
-		close(errorCh)
-	}()
-
-	for err := range errorCh {
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
+	// Finish all writes before the caller can clean up the working directory.
+	wg.Wait()
+	close(errorCh)
+	return <-errorCh // nil if every worker succeeded
 }
 
 func compressFiles(bundlePath string, result CollectorResult, tarHeaders map[string]*tar.Header, dstFilename string) error {
