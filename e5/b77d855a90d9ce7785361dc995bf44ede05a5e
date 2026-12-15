@@ -1,0 +1,21 @@
+pkg/updater/updater.go
+  s_1666be699b84a8::t_d106bf1e3fd448 169-176
+pkg/updater/updater_test.go
+  s_1666be699b84a8::t_a4dc3e7c8a24de 42-43,55,83,90,98,111-113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e5b77d855a90d9ce7785361dc995bf44ede05a5e",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
