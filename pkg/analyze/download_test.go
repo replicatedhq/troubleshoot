@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/replicatedhq/troubleshoot/internal/testutils"
@@ -189,6 +190,26 @@ func TestExtractTroubleshootBundleLinkBeforeTarget(t *testing.T) {
 	contents, err = os.ReadFile(filepath.Join(secondDest, "bundle", "aliases", "log.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "log contents", string(contents))
+}
+
+func TestExtractTroubleshootBundleDestinationPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not use Unix directory permission bits")
+	}
+
+	dest := filepath.Join(t.TempDir(), "bundle")
+	entries := []tarEntry{{name: "events.log", typeflag: tar.TypeReg, content: "event"}}
+	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, entries), dest))
+	info, err := os.Stat(dest)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0700), info.Mode().Perm())
+
+	// A caller that supplies an existing directory controls its permissions.
+	require.NoError(t, os.Chmod(dest, 0750))
+	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, entries), dest))
+	info, err = os.Stat(dest)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0750), info.Mode().Perm())
 }
 
 func TestExtractTroubleshootBundleCanRetry(t *testing.T) {

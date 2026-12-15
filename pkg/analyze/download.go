@@ -167,7 +167,7 @@ func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
 	}
 	defer gzReader.Close()
 
-	if err := os.MkdirAll(destDir, 0755); err != nil {
+	if err := os.MkdirAll(destDir, 0700); err != nil {
 		return errors.Wrap(err, "failed to create extraction directory")
 	}
 	root, err := os.OpenRoot(destDir)
