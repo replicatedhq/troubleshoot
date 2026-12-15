@@ -1,0 +1,23 @@
+pkg/collect/cluster_resources_test.go
+  s_1666be699b84a8::t_c5e9daa4aa1499 78-102
+pkg/preflight/image_pull_secret_test.go
+  s_1666be699b84a8::t_0cc1fa3adc712e 4,8,40,42,44
+pkg/collect/cluster_resources.go
+  s_1666be699b84a8::t_c185bcea395daa 1624,1630-1633,1647-1648
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ca35775e1c5baaedf95361e31a5e52b21b37302e",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
