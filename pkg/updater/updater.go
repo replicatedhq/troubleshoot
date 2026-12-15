@@ -167,8 +167,7 @@ func getLatestTag(ctx context.Context, o Options, repo string) (string, error) {
 		return "", err
 	}
 
-	// Match the Replicated CLI's one-second update check. Copy the client so
-	// the lookup never changes the timeout for downloads or other callers.
+	// Copy the client so the shorter timeout applies only to the update check.
 	client := *o.client()
 	if client.Timeout <= 0 || client.Timeout > time.Second {
 		client.Timeout = time.Second
