@@ -1,0 +1,27 @@
+pkg/analyze/download_test.go
+  s_265929e1e274ac::t_a65f9fc4625016 231-237
+  s_265929e1e274ac::t_eb1ff3189a803d 241-243
+  s_265929e1e274ac::t_6c7d9eccdfea74 240,244-253
+  s_265929e1e274ac::t_43d98d1815f07c 200-209,211-216,222,225-227
+  s_265929e1e274ac::t_67c457fc59d1fc 238-239
+pkg/analyze/download.go
+  s_265929e1e274ac::t_eb1ff3189a803d 166-167,172,174,177-178,186
+  s_265929e1e274ac::t_f6f50b738be5d9 189
+  s_265929e1e274ac::t_826d79ed0110fb 163-165,168-171,173,175-176,187-188
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bdccd512bac3f8b016aa9b0414b3276aa860653c",
+  "prompts": {},
+  "sessions": {
+    "s_265929e1e274ac": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27b9d-fb0d-7931-8490-0e95f7156473",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
