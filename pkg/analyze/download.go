@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	getter "github.com/hashicorp/go-getter"
 	"github.com/pkg/errors"
@@ -160,20 +161,47 @@ func downloadTroubleshootBundle(bundleURL string, destDir string) error {
 	return ExtractTroubleshootBundle(f, destDir)
 }
 
-// Clean only the missing suffix. Cleaning an existing symlink followed by ".."
-// can redirect creation, while leaving "bundle/../bundle" uncleaned can create
-// the extraction root itself with the shared parent permissions.
-func extractionParent(dir string) string {
-	volume := filepath.VolumeName(dir)
-	prefix, _ := filepath.Split(dir)
-	for len(prefix) > len(volume) {
-		if _, err := os.Stat(prefix); !errors.Is(err, fs.ErrNotExist) {
-			break
-		}
-		prefix, _ = filepath.Split(prefix[:len(prefix)-1])
+// makeExtractionDir creates shared parents (0755) and a private bundle root
+// (0700), leaving permissions on existing directories unchanged.
+func makeExtractionDir(dir string) error {
+	const sep = string(filepath.Separator)
+	prefix := filepath.VolumeName(dir)
+	rest := filepath.FromSlash(dir[len(prefix):])
+	if strings.HasPrefix(rest, sep) {
+		prefix += sep
 	}
-	// Split retains the separator. Join would clean the existing prefix too.
-	return prefix + filepath.Dir(filepath.Clean(dir[len(prefix):]))
+
+	// Only cancel "name/.." when name is missing. An existing name could be
+	// a symlink, in which case the filesystem must resolve its parent.
+	var skipped []string
+	for name := range strings.SplitSeq(rest, sep) {
+		if name == "" || name == "." {
+			continue
+		}
+		if name == ".." && prefix != "" {
+			if _, err := os.Stat(prefix); errors.Is(err, fs.ErrNotExist) {
+				skipped = append(skipped, prefix)
+				prefix, _ = filepath.Split(strings.TrimSuffix(prefix, sep))
+				continue
+			}
+		}
+		prefix += name + sep
+	}
+
+	parent, _ := filepath.Split(strings.TrimSuffix(prefix, sep))
+	if parent != "" {
+		if err := os.MkdirAll(parent, 0755); err != nil {
+			return err
+		}
+	}
+	// The original path still needs to be walkable. A skipped directory
+	// can itself be the extraction root, as in "bundle/../bundle".
+	for _, path := range skipped {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			return err
+		}
+	}
+	return os.MkdirAll(dir, 0700)
 }
 
 func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
@@ -183,11 +211,7 @@ func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
 	}
 	defer gzReader.Close()
 
-	// Parents may be shared by other jobs. Only the extraction root is private.
-	if err := os.MkdirAll(extractionParent(destDir), 0755); err != nil {
-		return errors.Wrap(err, "failed to create extraction parent directory")
-	}
-	if err := os.MkdirAll(destDir, 0700); err != nil {
+	if err := makeExtractionDir(destDir); err != nil {
 		return errors.Wrap(err, "failed to create extraction directory")
 	}
 	root, err := os.OpenRoot(destDir)

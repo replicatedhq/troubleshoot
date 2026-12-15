@@ -251,6 +251,18 @@ func TestExtractTroubleshootBundleParentThroughSymlink(t *testing.T) {
 	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, nil), dest))
 	require.DirExists(t, filepath.Join(base, "real", "cache", "bundle"))
 	require.NoDirExists(t, filepath.Join(base, "cache"))
+
+	// Walking back out of a missing directory can reach an existing link.
+	dest = base + "/missing/../link/../jobs/bundle"
+	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, nil), dest))
+	jobs := filepath.Join(base, "real", "jobs")
+	require.DirExists(t, filepath.Join(jobs, "bundle"))
+	require.NoDirExists(t, filepath.Join(base, "jobs"))
+	info, err := os.Stat(jobs)
+	require.NoError(t, err)
+	parent, err := os.Stat(filepath.Join(base, "real", "cache"))
+	require.NoError(t, err)
+	require.Equal(t, parent.Mode().Perm(), info.Mode().Perm())
 }
 
 func TestExtractTroubleshootBundleCanRetry(t *testing.T) {
