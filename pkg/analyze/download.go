@@ -160,6 +160,22 @@ func downloadTroubleshootBundle(bundleURL string, destDir string) error {
 	return ExtractTroubleshootBundle(f, destDir)
 }
 
+// Clean only the missing suffix. Cleaning an existing symlink followed by ".."
+// can redirect creation, while leaving "bundle/../bundle" uncleaned can create
+// the extraction root itself with the shared parent permissions.
+func extractionParent(dir string) string {
+	volume := filepath.VolumeName(dir)
+	prefix, _ := filepath.Split(dir)
+	for len(prefix) > len(volume) {
+		if _, err := os.Stat(prefix); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		prefix, _ = filepath.Split(prefix[:len(prefix)-1])
+	}
+	// Split retains the separator. Join would clean the existing prefix too.
+	return prefix + filepath.Dir(filepath.Clean(dir[len(prefix):]))
+}
+
 func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
 	gzReader, err := gzip.NewReader(reader)
 	if err != nil {
@@ -167,6 +183,10 @@ func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
 	}
 	defer gzReader.Close()
 
+	// Parents may be shared by other jobs. Only the extraction root is private.
+	if err := os.MkdirAll(extractionParent(destDir), 0755); err != nil {
+		return errors.Wrap(err, "failed to create extraction parent directory")
+	}
 	if err := os.MkdirAll(destDir, 0700); err != nil {
 		return errors.Wrap(err, "failed to create extraction directory")
 	}

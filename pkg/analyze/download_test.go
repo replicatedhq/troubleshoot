@@ -197,19 +197,60 @@ func TestExtractTroubleshootBundleDestinationPermissions(t *testing.T) {
 		t.Skip("Windows does not use Unix directory permission bits")
 	}
 
-	dest := filepath.Join(t.TempDir(), "bundle")
+	base := t.TempDir()
+	// Use the same umask as extraction without changing it for other tests.
+	reference := filepath.Join(base, "reference")
+	require.NoError(t, os.Mkdir(reference, 0755))
+	parentInfo, err := os.Stat(reference)
+	require.NoError(t, err)
+
+	cache := filepath.Join(base, "cache")
+	parent := filepath.Join(cache, "job")
+	dest := filepath.Join(parent, "bundle")
 	entries := []tarEntry{{name: "events.log", typeflag: tar.TypeReg, content: "event"}}
-	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, entries), dest))
+	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, entries), dest+string(filepath.Separator)))
+	for _, dir := range []string{cache, parent} {
+		info, err := os.Stat(dir)
+		require.NoError(t, err)
+		require.Equal(t, parentInfo.Mode().Perm(), info.Mode().Perm(), dir)
+	}
 	info, err := os.Stat(dest)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0700), info.Mode().Perm())
 
 	// A caller that supplies an existing directory controls its permissions.
+	require.NoError(t, os.Chmod(parent, 0700))
 	require.NoError(t, os.Chmod(dest, 0750))
 	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, entries), dest))
+	info, err = os.Stat(parent)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0700), info.Mode().Perm())
 	info, err = os.Stat(dest)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0750), info.Mode().Perm())
+
+	// The parent-creation step must not create the root through a ".." path.
+	other := filepath.Join(base, "other")
+	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, nil), other+"/../other"))
+	info, err = os.Stat(other)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0700), info.Mode().Perm())
+}
+
+func TestExtractTroubleshootBundleParentThroughSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows normalizes parent components before resolving symlinks")
+	}
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real", "child")
+	require.NoError(t, os.MkdirAll(realDir, 0700))
+	link := filepath.Join(base, "link")
+	require.NoError(t, os.Symlink(realDir, link))
+	// Leave ".." for the filesystem to resolve after following the link.
+	dest := link + filepath.FromSlash("/../cache/bundle")
+	require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, nil), dest))
+	require.DirExists(t, filepath.Join(base, "real", "cache", "bundle"))
+	require.NoDirExists(t, filepath.Join(base, "cache"))
 }
 
 func TestExtractTroubleshootBundleCanRetry(t *testing.T) {
