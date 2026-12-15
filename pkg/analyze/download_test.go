@@ -213,6 +213,82 @@ func TestExtractTroubleshootBundleCanRetry(t *testing.T) {
 	require.Equal(t, "first extraction", string(contents))
 }
 
+func TestRelativeBundleSymlinkRoundTrip(t *testing.T) {
+	t.Chdir(t.TempDir())
+	result := collect.NewResult()
+	require.NoError(t, result.SaveResult("bundle", "logs/events.log", bytes.NewBufferString("example event")))
+	require.NoError(t, result.SymLinkResult("bundle", "aliases/latest.log", "logs/events.log"))
+	require.NoError(t, result.ArchiveBundle("bundle", "bundle.tar.gz"))
+
+	archive, err := os.Open("bundle.tar.gz")
+	require.NoError(t, err)
+	defer archive.Close()
+	dest := t.TempDir()
+	require.NoError(t, ExtractTroubleshootBundle(archive, dest))
+	for _, dir := range []string{"bundle", filepath.Join(dest, "bundle")} {
+		link := filepath.Join(dir, "aliases", "latest.log")
+		contents, err := os.ReadFile(link)
+		require.NoError(t, err)
+		require.Equal(t, "example event", string(contents))
+	}
+}
+
+func TestExtractTroubleshootBundleDirectoryAliasMembers(t *testing.T) {
+	for _, order := range []string{"link first", "link last"} {
+		t.Run(order, func(t *testing.T) {
+			entries := []tarEntry{
+				{name: "bundle/logs", typeflag: tar.TypeDir},
+				{name: "bundle/current", typeflag: tar.TypeSymlink, linkname: "logs"},
+				{name: "bundle/current/events.log", typeflag: tar.TypeReg, content: "event"},
+				{name: "bundle/current/old", typeflag: tar.TypeDir},
+				{name: "bundle/current/old/previous.log", typeflag: tar.TypeReg, content: "previous"},
+			}
+			if order == "link last" {
+				entries = append(entries[2:], entries[:2]...)
+			}
+			dest := t.TempDir()
+			require.NoError(t, ExtractTroubleshootBundle(makeTarGz(t, entries), dest))
+			target, err := os.Readlink(filepath.Join(dest, "bundle", "current"))
+			require.NoError(t, err)
+			require.Equal(t, "logs", target)
+			for name, want := range map[string]string{"events.log": "event", "old/previous.log": "previous"} {
+				data, err := os.ReadFile(filepath.Join(dest, "bundle", "logs", name))
+				require.NoError(t, err)
+				require.Equal(t, want, string(data))
+			}
+		})
+	}
+}
+
+func TestExtractTroubleshootBundleNestedDirectoryAliases(t *testing.T) {
+	dest := t.TempDir()
+	archive := makeTarGz(t, []tarEntry{
+		{name: "latest/old/notes.txt", typeflag: tar.TypeReg, content: "notes"},
+		{name: "current/old", typeflag: tar.TypeSymlink, linkname: "../previous"},
+		{name: "latest", typeflag: tar.TypeSymlink, linkname: "current"},
+		{name: "current", typeflag: tar.TypeSymlink, linkname: "logs/live"},
+	})
+	require.NoError(t, ExtractTroubleshootBundle(archive, dest))
+	for _, file := range []string{"latest/old/notes.txt", "logs/previous/notes.txt"} {
+		contents, err := os.ReadFile(filepath.Join(dest, file))
+		require.NoError(t, err)
+		require.Equal(t, "notes", string(contents))
+	}
+}
+
+func TestExtractTroubleshootBundleAliasCycleCleansUp(t *testing.T) {
+	dest := t.TempDir()
+	archive := makeTarGz(t, []tarEntry{
+		{name: "current/events.log", typeflag: tar.TypeReg, content: "event"},
+		{name: "current", typeflag: tar.TypeSymlink, linkname: "latest"},
+		{name: "latest", typeflag: tar.TypeSymlink, linkname: "current"},
+	})
+	require.Error(t, ExtractTroubleshootBundle(archive, dest))
+	entries, err := os.ReadDir(dest)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
 func TestExtractTroubleshootBundlePreservesInBoundsAliases(t *testing.T) {
 	destDir := t.TempDir()
 	archive := makeTarGz(t, []tarEntry{

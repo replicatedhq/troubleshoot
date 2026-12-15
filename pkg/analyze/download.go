@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 
 	getter "github.com/hashicorp/go-getter"
 	"github.com/pkg/errors"
@@ -175,7 +176,20 @@ func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
 	}
 	defer root.Close()
 
-	var aliases []bundleAlias
+	// A directory link can be listed after its children. Stage the payloads
+	// under private names until all alias destinations are known.
+	stage := ".troubleshoot-" + rand.Text()
+	if err := root.Mkdir(stage, 0700); err != nil {
+		return errors.Wrap(err, "failed to create staging directory")
+	}
+	defer root.RemoveAll(stage)
+	type member struct {
+		name   string
+		staged string // empty for directories
+		mode   os.FileMode
+	}
+	var members []member
+	aliases := make(bundleAliases)
 	tarReader := tar.NewReader(gzReader)
 	for {
 		header, err := tarReader.Next()
@@ -193,31 +207,58 @@ func ExtractTroubleshootBundle(reader io.Reader, destDir string) error {
 
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := root.MkdirAll(name, header.FileInfo().Mode().Perm()); err != nil {
-				return errors.Wrapf(err, "failed to create directory %q", header.Name)
-			}
+			members = append(members, member{name: name, mode: header.FileInfo().Mode().Perm()})
 		case tar.TypeReg:
-			if err := extractBundleFile(root, name, header.FileInfo().Mode().Perm(), tarReader); err != nil {
-				return errors.Wrapf(err, "failed to extract file %q", header.Name)
+			staged := filepath.Join(stage, strconv.Itoa(len(members)))
+			if err := stageBundleFile(root, staged, header.FileInfo().Mode().Perm(), tarReader); err != nil {
+				return errors.Wrapf(err, "failed to stage file %q", header.Name)
 			}
+			members = append(members, member{name: name, staged: staged})
 		case tar.TypeSymlink:
 			target, err := bundleAliasTarget(name, header.Linkname)
 			if err != nil {
 				return errors.Wrapf(err, "invalid symlink target for %q", header.Name)
 			}
-			aliases = append(aliases, bundleAlias{name: name, target: target})
+			if prev, ok := aliases[name]; ok && prev != target {
+				return errors.Errorf("conflicting targets for symlink %q", name)
+			}
+			aliases[name] = target
+		}
+	}
+
+	aliases, err = aliases.resolveParents()
+	if err != nil {
+		return errors.Wrap(err, "failed to resolve directory aliases")
+	}
+	for _, entry := range members {
+		name, err := aliases.memberPath(entry.name)
+		if err != nil {
+			return errors.Wrapf(err, "failed to resolve archive entry %q", entry.name)
+		}
+		if entry.staged == "" {
+			if err := root.MkdirAll(name, entry.mode); err != nil {
+				return errors.Wrapf(err, "failed to create directory %q", name)
+			}
+			continue
+		}
+		if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
+			return errors.Wrapf(err, "failed to create parent directory for %q", name)
+		}
+		// Replace the directory entry without opening an existing link for writing.
+		if err := root.Rename(entry.staged, name); err != nil {
+			return errors.Wrapf(err, "failed to extract file %q", name)
 		}
 	}
 
 	return createBundleAliases(root, aliases)
 }
 
-type bundleAlias struct {
-	name   string
-	target string
-}
+// Bound alias expansion when the archive contains cycles.
+const maxBundleAliasDepth = 40
 
-func createBundleAliases(root *os.Root, aliases []bundleAlias) (err error) {
+type bundleAliases map[string]string
+
+func createBundleAliases(root *os.Root, aliases bundleAliases) (err error) {
 	var created []string
 	defer func() {
 		if err != nil {
@@ -231,62 +272,99 @@ func createBundleAliases(root *os.Root, aliases []bundleAlias) (err error) {
 
 	// Create links only after all regular files have been written, so archive
 	// links cannot redirect file writes. Relative links can be checked by Root.
-	for _, link := range aliases {
-		if err := root.MkdirAll(filepath.Dir(link.name), 0755); err != nil {
-			return errors.Wrapf(err, "failed to create parent directory for symlink %q", link.name)
+	for name, target := range aliases {
+		if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
+			return errors.Wrapf(err, "failed to create parent directory for symlink %q", name)
 		}
-		if err := root.Symlink(link.target, link.name); err != nil {
+		if err := root.Symlink(target, name); err != nil {
 			if errors.Is(err, fs.ErrExist) {
-				if existing, readErr := root.Readlink(link.name); readErr == nil && existing == link.target {
+				if existing, readErr := root.Readlink(name); readErr == nil && existing == target {
 					continue
 				}
 			}
-			return errors.Wrapf(err, "failed to create symlink %q", link.name)
+			return errors.Wrapf(err, "failed to create symlink %q", name)
 		}
-		created = append(created, link.name)
+		created = append(created, name)
 	}
 
 	// Stat through Root after all links exist so directory aliases and chains
 	// work. A missing target within Root is a valid dangling link.
-	for _, link := range aliases {
-		info, err := root.Stat(link.name)
+	for name := range aliases {
+		info, err := root.Stat(name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return errors.Wrapf(err, "failed to validate symlink %q", link.name)
+			return errors.Wrapf(err, "failed to validate symlink %q", name)
 		}
 		if !info.Mode().IsRegular() && !info.IsDir() {
-			return errors.Errorf("symlink %q must target a regular file or directory", link.name)
+			return errors.Errorf("symlink %q must target a regular file or directory", name)
 		}
 	}
 	return nil
 }
 
-func extractBundleFile(root *os.Root, name string, mode os.FileMode, reader io.Reader) error {
-	dir := filepath.Dir(name)
-	if err := root.MkdirAll(dir, 0755); err != nil {
-		return err
+// A link inside another directory alias is relative to the resolved
+// directory. Index these links by their actual locations before placing files.
+func (aliases bundleAliases) resolveParents() (bundleAliases, error) {
+	for range maxBundleAliasDepth {
+		next := make(bundleAliases, len(aliases))
+		changed := false
+		for name, target := range aliases {
+			resolved, err := aliases.memberPath(name)
+			if err != nil {
+				return nil, err
+			}
+			if prior, ok := next[resolved]; ok && prior != target {
+				return nil, errors.Errorf("conflicting targets for symlink %q", resolved)
+			}
+			next[resolved] = target
+			changed = changed || name != resolved
+		}
+		if !changed {
+			return aliases, nil
+		}
+		aliases = next
 	}
+	return nil, errors.New("too many nested directory aliases")
+}
 
-	// Stage beside the destination and replace the directory entry. Opening an
-	// existing entry for writing could modify the target of a link.
-	tempName := filepath.Join(dir, ".troubleshoot-"+rand.Text())
+// Only expand parent components, never a link at the file itself. Resolve the
+// outermost alias first, so each relative target uses its real parent.
+func (aliases bundleAliases) memberPath(name string) (string, error) {
+	if len(aliases) == 0 {
+		return name, nil
+	}
+resolve:
+	for range maxBundleAliasDepth {
+		for i := range name {
+			if name[i] != filepath.Separator {
+				continue
+			}
+			if target, ok := aliases[name[:i]]; ok {
+				name = filepath.Join(filepath.Dir(name[:i]), target, name[i+1:])
+				if !filepath.IsLocal(name) {
+					return "", errors.New("directory alias resolves outside the bundle")
+				}
+				continue resolve
+			}
+		}
+		return name, nil
+	}
+	return "", errors.Errorf("too many directory aliases resolving %q", name)
+}
+
+func stageBundleFile(root *os.Root, tempName string, mode os.FileMode, reader io.Reader) error {
 	file, err := root.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}
-	defer root.Remove(tempName)
-
 	_, copyErr := io.Copy(file, reader)
 	closeErr := file.Close()
 	if copyErr != nil {
 		return copyErr
 	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return root.Rename(tempName, name)
+	return closeErr
 }
 
 func bundleAliasTarget(name, target string) (string, error) {

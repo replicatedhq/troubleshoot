@@ -66,12 +66,12 @@ func (r CollectorResult) SymLinkResult(bundlePath, relativeLinkPath, relativeFil
 		return nil
 	}
 
-	// Create the symlink
-	// NOTE: When creating an archive, relative paths are used
-	// to make the bundle more portable. That implementation
-	// lives in CollectorResultFromBundle function. This path needs to
-	// remain as-is to support memory only bundles e.g preflight
-	err = os.Symlink(filePath, linkPath)
+	// Resolve the target from the link's directory even when bundlePath is relative.
+	target, err := filepath.Rel(linkDirPath, filePath)
+	if err != nil {
+		return errors.Wrap(err, "failed to make symlink target relative")
+	}
+	err = os.Symlink(target, linkPath)
 	if err != nil {
 		return errors.Wrap(err, "failed to create symlink")
 	}
