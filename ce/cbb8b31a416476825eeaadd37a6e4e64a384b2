@@ -1,0 +1,20 @@
+pkg/updater/updater_test.go
+  s_1666be699b84a8::t_1d9ab95932e0ce 45-50
+  s_1666be699b84a8::t_e42d10bb889cb1 16,18,25-34,37-41,53-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "cecbb8b31a416476825eeaadd37a6e4e64a384b2",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": null
+    }
+  }
+}
