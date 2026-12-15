@@ -1,0 +1,38 @@
+pkg/analyze/analyzer.go
+  s_1666be699b84a8::t_3f53679ada209e 27-29
+pkg/collect/cluster_resources_test.go
+  s_1666be699b84a8::t_0a39d156587d3e 5,38-51,54,56-63,65,67-68,70-75
+  s_1666be699b84a8::t_95673016123e60 52-53,55,64,66,69
+  s_1666be699b84a8::t_6baa7c3141060c 76-77
+pkg/collect/cluster_resources.go
+  s_1666be699b84a8::t_5c914c4369e6bf 1571,1573,1596-1597,1602,1620-1646
+  s_1666be699b84a8::t_0905dd51c56ee3 1567
+  s_1666be699b84a8::t_3f53679ada209e 1588,1591,1595,1599,1603-1606,1608-1611,1613
+  s_1666be699b84a8::t_154e5a7ee7f6f0 1647-1648
+pkg/preflight/analyze.go
+  s_1666be699b84a8::t_3f53679ada209e 92
+pkg/analyze/image_pull_secret_test.go
+  s_1666be699b84a8::t_95673016123e60 29
+  s_1666be699b84a8::t_cc7de50f15d5e3 1-28,30-71
+pkg/preflight/image_pull_secret_test.go
+  s_1666be699b84a8::t_cc7de50f15d5e3 1-45
+pkg/analyze/image_pull_secret.go
+  s_1666be699b84a8::t_3f53679ada209e 6,40-42,46-53,61-62,64,68-74
+  s_1666be699b84a8::t_5c914c4369e6bf 65-66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b09e35a812d5f124e576735c60d9b544fe02ded2",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
