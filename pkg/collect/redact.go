@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,60 +55,111 @@ func maxConcurrentRedactors() int {
 	return n
 }
 
-func RedactResult(bundlePath string, input CollectorResult, additionalRedactors []*troubleshootv1beta2.Redact) error {
-	wg := &sync.WaitGroup{}
+type redactionTarget struct {
+	data    []byte
+	aliases []string
+}
 
-	// Error channel to capture errors from goroutines
-	errorCh := make(chan error, len(input))
+// Group the names of each file before any worker can replace it. A selector
+// may match an alias, the target, or both, but the file is only redacted once.
+func redactionTargets(bundlePath string, input CollectorResult, hasFileSelectors bool) (map[string]redactionTarget, error) {
+	targets := make(map[string]redactionTarget, len(input))
+	var root string
+	for name, data := range input {
+		if data != nil {
+			target := targets[name]
+			target.data = data
+			targets[name] = target
+			continue
+		}
+		if bundlePath == "" {
+			continue
+		}
+		filename := filepath.Join(bundlePath, name)
+		info, err := os.Lstat(filename)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to stat file")
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			// An alias may have been encountered before its target.
+			if _, ok := targets[name]; !ok {
+				targets[name] = redactionTarget{}
+			}
+			continue
+		}
+
+		if root == "" {
+			abs, err := filepath.Abs(bundlePath)
+			if err != nil {
+				return nil, errors.Wrap(err, "failed to get absolute bundle path")
+			}
+			root, err = filepath.EvalSymlinks(abs)
+			if err != nil {
+				return nil, errors.Wrap(err, "failed to resolve bundle path")
+			}
+		}
+		resolved, err := filepath.EvalSymlinks(filepath.Join(root, name))
+		if os.IsNotExist(err) {
+			continue // Preserve dangling links.
+		}
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to resolve symlink")
+		}
+		file, err := filepath.Rel(root, resolved)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to get relative path")
+		}
+		if !filepath.IsLocal(file) {
+			return nil, errors.Errorf("symlink %q points outside the bundle", name)
+		}
+		info, err = os.Stat(resolved)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to stat symlink target")
+		}
+		if info.IsDir() {
+			// The bundle walk visits directory contents only by their real paths.
+			if hasFileSelectors {
+				return nil, errors.Errorf("cannot apply file selectors with directory symlink %q (remove the symlink or use only global redactors)", name)
+			}
+			continue
+		}
+		target := targets[file]
+		target.aliases = append(target.aliases, name)
+		targets[file] = target
+	}
+	return targets, nil
+}
+
+func RedactResult(bundlePath string, input CollectorResult, additionalRedactors []*troubleshootv1beta2.Redact) error {
+	hasFileSelectors := slices.ContainsFunc(additionalRedactors, func(redactor *troubleshootv1beta2.Redact) bool {
+		return redactor != nil && (redactor.FileSelector.File != "" || len(redactor.FileSelector.Files) > 0)
+	})
+	targets, err := redactionTargets(bundlePath, input, hasFileSelectors)
+	if err != nil {
+		return err
+	}
+
+	var wg sync.WaitGroup
+	var memoryMu sync.Mutex
+	// Each worker reports at most one error, so workers can finish before errors are read.
+	errorCh := make(chan error, len(targets))
 	limitCh := make(chan struct{}, maxConcurrentRedactors())
 	defer close(limitCh)
 
-	for k, v := range input {
+	for file, target := range targets {
 		limitCh <- struct{}{}
-
 		wg.Add(1)
-
-		go func(file string, data []byte) {
+		go func() {
 			defer wg.Done()
-			defer func() { <-limitCh }() // free up after the function execution has run
+			defer func() { <-limitCh }()
 
 			var reader io.Reader
-			var readerCloseFn func() error // Function to close reader if needed
-			if data == nil {
-
-				// Collected contents are in a file. Get a reader to the file.
-				info, err := os.Lstat(filepath.Join(bundlePath, file))
-				if err != nil {
-					if os.IsNotExist(errors.Cause(err)) {
-						// File not found, moving on.
-						return
-					}
-					errorCh <- errors.Wrap(err, "failed to stat file")
-					return
-				}
-
-				// Redact the target file of a symlink
-				// There is an opportunity for improving performance here by skipping symlinks
-				// if a target has been redacted already, but that would require
-				// some extra logic to ensure that a spec filtering only symlinks still works.
-				if info.Mode().Type() == os.ModeSymlink {
-					symlink := file
-					target, err := os.Readlink(filepath.Join(bundlePath, symlink))
-					if err != nil {
-						errorCh <- errors.Wrap(err, "failed to read symlink")
-						return
-					}
-					// Get the relative path to the target file to conform with
-					// the path formats of the CollectorResult
-					file, err = filepath.Rel(bundlePath, target)
-					if err != nil {
-						errorCh <- errors.Wrap(err, "failed to get relative path")
-						return
-					}
-					klog.V(4).Infof("Redacting %s (symlink => %s)\n", file, symlink)
-				} else {
-					klog.V(4).Infof("Redacting %s\n", file)
-				}
+			var readerCloseFn func() error
+			if target.data == nil {
+				klog.V(4).Infof("Redacting %s (aliases: %v)", file, target.aliases)
 				r, err := input.GetReader(bundlePath, file)
 				if err != nil {
 					if os.IsNotExist(errors.Cause(err)) {
@@ -121,7 +173,7 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 				readerCloseFn = r.Close // Ensure we close the file later
 			} else {
 				// Collected contents are in memory. Get a reader to the memory buffer.
-				reader = bytes.NewBuffer(data)
+				reader = bytes.NewReader(target.data)
 				readerCloseFn = func() error { return nil } // No-op for in-memory data
 			}
 
@@ -179,7 +231,7 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 				return
 			}
 
-			redacted, err := redact.Redact(reader, file, additionalRedactors)
+			redacted, err := redact.RedactWithAliases(reader, file, target.aliases, additionalRedactors)
 			if err != nil {
 				errorCh <- errors.Wrap(err, "failed to redact io stream")
 				return
@@ -202,27 +254,23 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 			}
 			readerCloseFn = nil
 
-			// Now replace the file with the buffered redacted content
+			// In-memory results share a single map. Disk workers own distinct paths.
+			if bundlePath == "" {
+				memoryMu.Lock()
+				defer memoryMu.Unlock()
+			}
 			err = input.ReplaceResult(bundlePath, file, &redactedBuf)
 			if err != nil {
 				errorCh <- errors.Wrap(err, "failed to create redacted result")
 				return
 			}
-		}(k, v)
+		}()
 	}
 
-	go func() {
-		wg.Wait()
-		close(errorCh)
-	}()
-
-	for err := range errorCh {
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
+	// Finish all writes before the caller can clean up the working directory.
+	wg.Wait()
+	close(errorCh)
+	return <-errorCh // nil if every worker succeeded
 }
 
 func compressFiles(bundlePath string, result CollectorResult, tarHeaders map[string]*tar.Header, dstFilename string) error {

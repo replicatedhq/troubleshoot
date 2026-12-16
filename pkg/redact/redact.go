@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 	"sync"
 
@@ -103,12 +104,18 @@ type LineRedactor struct {
 }
 
 func Redact(input io.Reader, path string, additionalRedactors []*troubleshootv1beta2.Redact) (io.Reader, error) {
-	redactors, err := getRedactors(path)
+	return RedactWithAliases(input, path, nil, additionalRedactors)
+}
+
+// RedactWithAliases applies each matching rule once, using the original path
+// for reporting even when a file selector matches one of its aliases.
+func RedactWithAliases(input io.Reader, path string, aliases []string, additionalRedactors []*troubleshootv1beta2.Redact) (io.Reader, error) {
+	redactors, err := getRedactors(path, aliases...)
 	if err != nil {
 		return nil, err
 	}
 
-	builtRedactors, err := buildAdditionalRedactors(path, additionalRedactors)
+	builtRedactors, err := buildAdditionalRedactors(path, additionalRedactors, aliases...)
 	if err != nil {
 		return nil, errors.Wrap(err, "build custom redactors")
 	}
@@ -150,7 +157,7 @@ func ResetRedactionList() {
 	regexCache = map[string]*regexp.Regexp{}
 }
 
-func buildAdditionalRedactors(path string, redacts []*troubleshootv1beta2.Redact) ([]Redactor, error) {
+func buildAdditionalRedactors(path string, redacts []*troubleshootv1beta2.Redact, aliases ...string) ([]Redactor, error) {
 	additionalRedactors := []Redactor{}
 
 	for i, redact := range redacts {
@@ -159,7 +166,7 @@ func buildAdditionalRedactors(path string, redacts []*troubleshootv1beta2.Redact
 		}
 
 		// check if redact matches path
-		matches, err := redactMatchesPath(path, redact)
+		matches, err := redactMatchesPath(path, redact, aliases...)
 		if err != nil {
 			return nil, err
 		}
@@ -199,7 +206,7 @@ func buildAdditionalRedactors(path string, redacts []*troubleshootv1beta2.Redact
 	return additionalRedactors, nil
 }
 
-func redactMatchesPath(path string, redact *troubleshootv1beta2.Redact) (bool, error) {
+func redactMatchesPath(path string, redact *troubleshootv1beta2.Redact, aliases ...string) (bool, error) {
 	if redact.FileSelector.File == "" && len(redact.FileSelector.Files) == 0 {
 		return true, nil
 	}
@@ -223,8 +230,13 @@ func redactMatchesPath(path string, redact *troubleshootv1beta2.Redact) (bool, e
 	}
 
 	for _, thisGlob := range globs {
-		if thisGlob.Match(path) {
+		if thisGlob.Match(filepath.ToSlash(path)) {
 			return true, nil
+		}
+		for _, alias := range aliases {
+			if thisGlob.Match(filepath.ToSlash(alias)) {
+				return true, nil
+			}
 		}
 	}
 
@@ -249,7 +261,7 @@ var credentialEnvNamePatterns = []struct {
 	{pattern: `(?:credential|creds)`, desc: "credentials"},
 }
 
-func getRedactors(path string) ([]Redactor, error) {
+func getRedactors(path string, aliases ...string) ([]Redactor, error) {
 	// TODO: Make this configurable
 
 	// (?i) makes it case insensitive
@@ -521,7 +533,7 @@ func getRedactors(path string) ([]Redactor, error) {
 	}
 
 	// Add built-in redactors that are scoped to specific custom resource files.
-	scopedRedactors, err := buildAdditionalRedactors(path, kurlInstallerRedactors)
+	scopedRedactors, err := buildAdditionalRedactors(path, kurlInstallerRedactors, aliases...)
 	if err != nil {
 		return nil, err
 	}
