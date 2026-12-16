@@ -2,12 +2,13 @@ package analyzer
 
 import (
 	"fmt"
-	"path/filepath"
+	"path"
 	"reflect"
 	"strconv"
 	"strings"
 
 	"github.com/pkg/errors"
+	"github.com/replicatedhq/troubleshoot/internal/clusterresources"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	iutils "github.com/replicatedhq/troubleshoot/pkg/interfaceutils"
@@ -16,28 +17,8 @@ import (
 	"k8s.io/klog/v2"
 )
 
-var Filemap = map[string]string{
-	"deployment":                     constants.CLUSTER_RESOURCES_DEPLOYMENTS,
-	"daemonset":                      constants.CLUSTER_RESOURCES_DAEMONSETS,
-	"statefulset":                    constants.CLUSTER_RESOURCES_STATEFULSETS,
-	"networkpolicy":                  constants.CLUSTER_RESOURCES_NETWORK_POLICY,
-	"pod":                            constants.CLUSTER_RESOURCES_PODS,
-	"ingress":                        constants.CLUSTER_RESOURCES_INGRESS,
-	"service":                        constants.CLUSTER_RESOURCES_SERVICES,
-	"resourcequota":                  constants.CLUSTER_RESOURCES_RESOURCE_QUOTA,
-	"job":                            constants.CLUSTER_RESOURCES_JOBS,
-	"persistentvolumeclaim":          constants.CLUSTER_RESOURCES_PVCS,
-	"pvc":                            constants.CLUSTER_RESOURCES_PVCS,
-	"replicaset":                     constants.CLUSTER_RESOURCES_REPLICASETS,
-	"configmap":                      constants.CLUSTER_RESOURCES_CONFIGMAPS,
-	"validatingwebhookconfiguration": fmt.Sprintf("%s.json", constants.CLUSTER_RESOURCES_VALIDATING_WEBHOOK_CONFIGURATIONS),
-	"mutatingwebhookconfiguration":   fmt.Sprintf("%s.json", constants.CLUSTER_RESOURCES_MUTATING_WEBHOOK_CONFIGURATIONS),
-	"namespace":                      fmt.Sprintf("%s.json", constants.CLUSTER_RESOURCES_NAMESPACES),
-	"persistentvolume":               fmt.Sprintf("%s.json", constants.CLUSTER_RESOURCES_PVS),
-	"pv":                             fmt.Sprintf("%s.json", constants.CLUSTER_RESOURCES_PVS),
-	"node":                           fmt.Sprintf("%s.json", constants.CLUSTER_RESOURCES_NODES),
-	"storageclass":                   fmt.Sprintf("%s.json", constants.CLUSTER_RESOURCES_STORAGE_CLASS),
-}
+// Filemap maps each lowercased kind to its file or directory under cluster-resources.
+var Filemap = clusterresources.Paths
 
 type AnalyzeClusterResource struct {
 	analyzer *troubleshootv1beta2.ClusterResource
@@ -64,27 +45,21 @@ func (a *AnalyzeClusterResource) Analyze(getFile getCollectedFileContents, findF
 	return []*AnalyzeResult{result}, nil
 }
 
-// FindResource locates and returns a kubernetes resource as an interface{} from a support bundle based on some basic selectors
-// if clusterScoped is false and namespace is not provided, it will default to looking in the "default" namespace
+// FindResource looks up a Kubernetes resource by name in a support bundle.
+// Namespaced resources use the default namespace if none is provided.
 func FindResource(kind string, clusterScoped bool, namespace string, name string, getFileContents getCollectedFileContents) (interface{}, error) {
-
-	var datapath string
-
-	// lowercase the kind to avoid case sensitivity
 	kind = strings.ToLower(kind)
-
 	resourceLocation, ok := Filemap[kind]
-
 	if !ok {
 		return nil, errors.New("failed to find resource")
 	}
 
-	datapath = filepath.Join(constants.CLUSTER_RESOURCES_DIR, resourceLocation)
+	datapath := path.Join(constants.CLUSTER_RESOURCES_DIR, resourceLocation)
 	if !clusterScoped {
 		if namespace == "" {
 			namespace = "default"
 		}
-		datapath = filepath.Join(constants.CLUSTER_RESOURCES_DIR, resourceLocation, fmt.Sprintf("%s.json", namespace))
+		datapath = path.Join(datapath, namespace+".json")
 	}
 
 	file, err := getFileContents(datapath)
@@ -98,12 +73,11 @@ func FindResource(kind string, clusterScoped bool, namespace string, name string
 		return nil, errors.Wrap(err, "failed to parse data as yaml doc")
 	}
 
-	items, err := iutils.GetAtPath(resource, "items")
+	items, err := resourceItems(kind, resource)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to get items from file")
+		return nil, err
 	}
-	itemslice := items.([]interface{})
-	for _, item := range itemslice {
+	for _, item := range items {
 		resourceName, err := iutils.GetAtPath(item, "metadata.name")
 		if err != nil {
 			return nil, errors.Wrapf(err, "Failed to find resource with name: %s", name)
@@ -114,7 +88,31 @@ func FindResource(kind string, clusterScoped bool, namespace string, name string
 	}
 
 	return nil, nil
+}
 
+// The namespace collector writes an array for a namespace filter and a single
+// object for a single namespace. All other resources use Kubernetes lists.
+func resourceItems(kind string, resource any) ([]any, error) {
+	if kind == "namespace" {
+		if namespaces, ok := resource.([]any); ok {
+			return namespaces, nil
+		}
+		if ns, ok := resource.(map[any]any); ok && ns["items"] == nil && ns["metadata"] != nil {
+			return []any{ns}, nil
+		}
+	}
+	items, err := iutils.GetAtPath(resource, "items")
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to get items from file")
+	}
+	if items == nil {
+		return nil, nil
+	}
+	list, ok := items.([]any)
+	if !ok {
+		return nil, errors.Errorf("expected a list of %s items", kind)
+	}
+	return list, nil
 }
 
 func compareWhentoResource(w string, actual interface{}) (bool, error) {
@@ -193,7 +191,7 @@ func analyzeWhenField(actual interface{}, outcomes []*troubleshootv1beta2.Outcom
 		if outcome.Warn != nil {
 
 			if outcome.Warn.When != "" {
-				compareResult, err := compareWhentoResource(outcome.Fail.When, actual)
+				compareResult, err := compareWhentoResource(outcome.Warn.When, actual)
 				if err != nil {
 					return nil, errors.Wrapf(err, "failed to process when statement: %s", outcome.Warn.When)
 				}

@@ -72,13 +72,14 @@ type ClusterResource struct {
 	CollectorName string     `json:"collectorName,omitempty" yaml:"collectorName,omitempty"`
 	Outcomes      []*Outcome `json:"outcomes" yaml:"outcomes"`
 	Kind          string     `json:"kind" yaml:"kind"`
-	ClusterScoped bool       `json:"clusterScoped" yaml:"clusterScoped"`
-	Namespace     string     `json:"namespace,omitempty" yaml:"namespace,omitempty"`
-	Name          string     `json:"name" yaml:"name"`
-	YamlPath      string     `json:"yamlPath" yaml:"yamlPath"`
-	ExpectedValue string     `json:"expectedValue,omitempty" yaml:"expectedValue,omitempty"`
-	RegexPattern  string     `json:"regex,omitempty" yaml:"regex,omitempty"`
-	RegexGroups   string     `json:"regexGroups,omitempty" yaml:"regexGroups,omitempty"`
+	// +optional
+	ClusterScoped bool   `json:"clusterScoped" yaml:"clusterScoped"`
+	Namespace     string `json:"namespace,omitempty" yaml:"namespace,omitempty"`
+	Name          string `json:"name" yaml:"name"`
+	YamlPath      string `json:"yamlPath" yaml:"yamlPath"`
+	ExpectedValue string `json:"expectedValue,omitempty" yaml:"expectedValue,omitempty"`
+	RegexPattern  string `json:"regex,omitempty" yaml:"regex,omitempty"`
+	RegexGroups   string `json:"regexGroups,omitempty" yaml:"regexGroups,omitempty"`
 }
 
 type StatefulsetStatus struct {

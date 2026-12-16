@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -464,4 +465,110 @@ func Test_analyzeResource(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestClusterResourceKinds(t *testing.T) {
+	for _, tc := range []struct{ kind, location string }{
+		{"CronJob", "cronjobs/team.json"},
+		{"Event", "events/team.json"},
+		{"LimitRange", "limitranges/team.json"},
+		{"Role", "roles/team.json"},
+		{"RoleBinding", "rolebindings/team.json"},
+		{"ServiceAccount", "serviceaccounts/team.json"},
+		{"Lease", "leases/team.json"},
+		{"Endpoints", "endpoints/team.json"},
+		{"EndpointSlice", "endpointslices/team.json"},
+		{"PodDisruptionBudget", "pod-disruption-budgets/team.json"},
+		{"ClusterRole", "clusterroles.json"},
+		{"ClusterRoleBinding", "clusterrolebindings.json"},
+		{"PriorityClass", "priorityclasses.json"},
+		{"IngressClass", "ingress-classes.json"},
+		{"VolumeAttachment", "volumeattachments.json"},
+		{"CertificateSigningRequest", "certificatesigningrequests.json"},
+		{"CustomResourceDefinition", "custom-resource-definitions.json"},
+		{"Node", "nodes.json"},
+		{"Namespace", "namespaces.json"},
+		{"PersistentVolume", "pvs.json"},
+		{"PV", "pvs.json"},
+		{"PVC", "pvcs/team.json"},
+		{"StorageClass", "storage-classes.json"},
+		{"ValidatingWebhookConfiguration", "validating-webhook-configurations.json"},
+		{"MutatingWebhookConfiguration", "mutating-webhook-configurations.json"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			specs, _, err := parseAnalyzers(`apiVersion: troubleshoot.sh/v1beta2
+kind: Analyzer
+spec:
+  analyzers:
+    - clusterResource:
+        kind: ` + tc.kind + `
+        namespace: team
+        name: example
+        yamlPath: metadata.name
+        expectedValue: example
+        outcomes:
+          - pass: {message: found}
+`)
+			require.NoError(t, err)
+			require.Len(t, specs, 1)
+			results, err := Analyze(t.Context(), specs[0], func(path string) ([]byte, error) {
+				require.Equal(t, "cluster-resources/"+tc.location, path)
+				return []byte(`{"items":[{"metadata":{"name":"other"}},{"metadata":{"name":"example"}}]}`), nil
+			}, nil)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			require.True(t, results[0].IsPass, results[0].Message)
+		})
+	}
+}
+
+func TestFindResourceNamespaceFormats(t *testing.T) {
+	// The collector writes a list, an array or a single namespace depending on the collector's scope.
+	for _, data := range []string{
+		`{"items":[{"metadata":{"name":"team"}}]}`,
+		`[{"metadata":{"name":"team"}}]`,
+		`{"metadata":{"name":"team"}}`,
+	} {
+		get := func(string) ([]byte, error) { return []byte(data), nil }
+		got, err := FindResource("Namespace", true, "", "team", get)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		got, err = FindResource("Namespace", true, "", "other", get)
+		require.NoError(t, err)
+		require.Nil(t, got)
+	}
+}
+
+func TestClusterResourceWarning(t *testing.T) {
+	analyzer := &AnalyzeClusterResource{analyzer: &troubleshootv1beta2.ClusterResource{
+		Kind: "Deployment", Name: "example", YamlPath: "spec.replicas",
+		Outcomes: []*troubleshootv1beta2.Outcome{
+			{Warn: &troubleshootv1beta2.SingleOutcome{When: "< 2", Message: "too few replicas"}},
+		},
+	}}
+	results, err := analyzer.Analyze(func(string) ([]byte, error) {
+		return []byte(`{"items":[{"metadata":{"name":"example"},"spec":{"replicas":1}}]}`), nil
+	}, nil)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.True(t, results[0].IsWarn)
+	require.Equal(t, "too few replicas", results[0].Message)
+}
+
+func TestClusterResourceMissingFromOlderBundle(t *testing.T) {
+	specs, _, err := parseAnalyzers(`apiVersion: troubleshoot.sh/v1beta2
+kind: SupportBundle
+spec:
+  analyzers:
+    - clusterResource: {kind: ClusterRole, name: operator}
+`)
+	require.NoError(t, err)
+	require.Len(t, specs, 1)
+	results, err := Analyze(t.Context(), specs[0], func(string) ([]byte, error) {
+		return nil, os.ErrNotExist
+	}, nil)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.True(t, results[0].IsFail)
+	require.Equal(t, "ClusterRole operator does not exist", results[0].Message)
 }
