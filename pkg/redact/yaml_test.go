@@ -67,8 +67,8 @@ xyz:
   hello: {}`,
 			wantString: `abc:
   xyz:
-  - '***HIDDEN***'
-  - b
+    - '***HIDDEN***'
+    - b
 xyz:
   hello: {}
 `,
@@ -77,7 +77,7 @@ xyz:
 					"one index in array": []Redaction{
 						{
 							RedactorName:      "one index in array",
-							CharactersRemoved: -13,
+							CharactersRemoved: -17,
 							Line:              0,
 							File:              "testfile",
 						},
@@ -87,7 +87,7 @@ xyz:
 					"testfile": []Redaction{
 						{
 							RedactorName:      "one index in array",
-							CharactersRemoved: -13,
+							CharactersRemoved: -17,
 							Line:              0,
 							File:              "testfile",
 						},
@@ -164,8 +164,8 @@ xyz:
   hello: {}`,
 			wantString: `abc:
   xyz:
-  - '***HIDDEN***'
-  - '***HIDDEN***'
+    - '***HIDDEN***'
+    - '***HIDDEN***'
 xyz:
   hello: {}
 `,
@@ -174,7 +174,7 @@ xyz:
 					"star index in array": []Redaction{
 						{
 							RedactorName:      "star index in array",
-							CharactersRemoved: -26,
+							CharactersRemoved: -30,
 							Line:              0,
 							File:              "testfile",
 						},
@@ -184,7 +184,7 @@ xyz:
 					"testfile": []Redaction{
 						{
 							RedactorName:      "star index in array",
-							CharactersRemoved: -26,
+							CharactersRemoved: -30,
 							Line:              0,
 							File:              "testfile",
 						},
@@ -204,8 +204,8 @@ xyz:
   hello: {}`,
 			wantString: `abc:
   xyz:
-  - a: '***HIDDEN***'
-  - b
+    - a: '***HIDDEN***'
+    - b
 xyz:
   hello: {}
 `,
@@ -214,7 +214,7 @@ xyz:
 					"objects within array index in array": []Redaction{
 						{
 							RedactorName:      "objects within array index in array",
-							CharactersRemoved: -9,
+							CharactersRemoved: -13,
 							Line:              0,
 							File:              "testfile",
 						},
@@ -224,7 +224,7 @@ xyz:
 					"testfile": []Redaction{
 						{
 							RedactorName:      "objects within array index in array",
-							CharactersRemoved: -9,
+							CharactersRemoved: -13,
 							Line:              0,
 							File:              "testfile",
 						},

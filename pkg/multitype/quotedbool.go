@@ -40,6 +40,18 @@ func (b *QuotedBool) UnmarshalJSON(value []byte) error {
 	return nil
 }
 
+// yamlV2BooleanWords are the YAML 1.1 boolean spellings that yaml.v2
+// resolved to booleans but yaml.v3 leaves as plain strings. Keep accepting
+// them so quoted-bool fields behave the same as the JSON unmarshaller.
+var yamlV2BooleanWords = map[string]string{
+	"y": "true", "Y": "true", "yes": "true", "Yes": "true", "YES": "true",
+	"true": "true", "True": "true", "TRUE": "true",
+	"on": "true", "On": "true", "ON": "true",
+	"n": "false", "N": "false", "no": "false", "No": "false", "NO": "false",
+	"false": "false", "False": "false", "FALSE": "false",
+	"off": "false", "Off": "false", "OFF": "false",
+}
+
 // UnmarshalJSON implements the yaml.Unmarshaller interface.
 func (b *QuotedBool) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	boolTry := false
@@ -68,6 +80,10 @@ func (b *QuotedBool) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	// unable to unmarshal as bool, try string
 	err = unmarshal(&stringTry)
 	if err == nil {
+		if mapped, ok := yamlV2BooleanWords[stringTry]; ok {
+			*b = QuotedBool(mapped)
+			return nil
+		}
 		*b = QuotedBool(stringTry)
 		return nil
 	}
