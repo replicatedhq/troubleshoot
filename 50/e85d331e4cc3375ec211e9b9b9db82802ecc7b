@@ -1,0 +1,21 @@
+pkg/redact/literal_test.go
+  s_6be37557abb75d::t_88917bf63b09d4 274-308
+pkg/redact/literal.go
+  s_6be37557abb75d::t_f27afe45118adb 29-32,37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "50e85d331e4cc3375ec211e9b9b9db82802ecc7b",
+  "prompts": {},
+  "sessions": {
+    "s_6be37557abb75d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27fe0-c0c1-77a0-8b92-708bb92c3b0a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
