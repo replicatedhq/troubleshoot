@@ -1,7 +1,6 @@
 package redact
 
 import (
-	"bufio"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -19,9 +18,8 @@ const (
 )
 
 var (
-	allRedactions     RedactionList
-	redactionListMut  sync.Mutex
-	pendingRedactions sync.WaitGroup
+	allRedactions    RedactionList
+	redactionListMut sync.Mutex
 
 	// A regex cache to avoid recompiling the same regexes over and over
 	regexCache     = map[string]*regexp.Regexp{}
@@ -101,6 +99,9 @@ type Redaction struct {
 type LineRedactor struct {
 	regex string
 	scan  string
+	// Optional ASCII punctuation present in every match of regex. This can
+	// rule out a line before lowercasing it or running either expression.
+	requiredByte byte
 }
 
 func Redact(input io.Reader, path string, additionalRedactors []*troubleshootv1beta2.Redact) (io.Reader, error) {
@@ -121,26 +122,27 @@ func RedactWithAliases(input io.Reader, path string, aliases []string, additiona
 	}
 	redactors = append(redactors, builtRedactors...)
 
-	nextReader := input
+	// Only document-level rules (e.g. YAML) break a run of line rules.
+	// Preserve their position relative to all built-in and custom rules.
+	var rules []lineRule
 	for _, r := range redactors {
-		nextReader = r.Redact(nextReader, path)
+		if lr, ok := r.(lineRuleFactory); ok {
+			rules = append(rules, lr.newLineRule())
+			continue
+		}
+		input = r.Redact(newRedactingReader(input, rules...), path)
+		rules = nil
 	}
-
-	return nextReader, nil
+	return newRedactingReader(input, rules...), nil
 }
 
 func GetRedactionList() RedactionList {
-	pendingRedactions.Wait()
 	redactionListMut.Lock()
 	defer redactionListMut.Unlock()
 	return allRedactions
 }
 
 func ResetRedactionList() {
-	// Wait for all pending redaction goroutines to complete before resetting
-	// This prevents race conditions where goroutines write to the map after reset
-	pendingRedactions.Wait()
-
 	redactionListMut.Lock()
 	defer redactionListMut.Unlock()
 	allRedactions = RedactionList{
@@ -274,30 +276,34 @@ func getRedactors(path string, aliases ...string) ([]Redactor, error) {
 		// aws secrets
 		{
 			regex: LineRedactor{
-				regex: `(?i)(\\\"name\\\":\\\"[^\"]*SECRET_?ACCESS_?KEY\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
-				scan:  `secret_?access_?key`,
+				regex:        `(?i)(\\\"name\\\":\\\"[^\"]*SECRET_?ACCESS_?KEY\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
+				scan:         `secret_?access_?key`,
+				requiredByte: '\\',
 			},
 			name: "Redact values for environment variables that look like AWS Secret Access Keys",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(\\\"name\\\":\\\"[^\"]*ACCESS_?KEY_?ID\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
-				scan:  `access_?key_?id`,
+				regex:        `(?i)(\\\"name\\\":\\\"[^\"]*ACCESS_?KEY_?ID\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
+				scan:         `access_?key_?id`,
+				requiredByte: '\\',
 			},
 			name: "Redact values for environment variables that look like AWS Access Keys",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(\\\"name\\\":\\\"[^\"]*OWNER_?ACCOUNT\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
-				scan:  `owner_?account`,
+				regex:        `(?i)(\\\"name\\\":\\\"[^\"]*OWNER_?ACCOUNT\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
+				scan:         `owner_?account`,
+				requiredByte: '\\',
 			},
 			name: "Redact values for environment variables that look like AWS Owner or Account numbers",
 		},
 		// passwords in general
 		{
 			regex: LineRedactor{
-				regex: `(?i)(\\\"name\\\":\\\"[^\"]*password[^\"]*\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
-				scan:  `password`,
+				regex:        `(?i)(\\\"name\\\":\\\"[^\"]*password[^\"]*\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
+				scan:         `password`,
+				requiredByte: '\\',
 			},
 			name: "Redact values for environment variables with names beginning with 'password'",
 		},
@@ -305,22 +311,25 @@ func getRedactors(path string, aliases ...string) ([]Redactor, error) {
 		{
 
 			regex: LineRedactor{
-				regex: `(?i)(\\\"name\\\":\\\"[^\"]*token[^\"]*\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
-				scan:  `token`,
+				regex:        `(?i)(\\\"name\\\":\\\"[^\"]*token[^\"]*\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
+				scan:         `token`,
+				requiredByte: '\\',
 			},
 			name: "Redact values for environment variables with names beginning with 'token'",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(\\\"name\\\":\\\"[^\"]*database[^\"]*\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
-				scan:  `database`,
+				regex:        `(?i)(\\\"name\\\":\\\"[^\"]*database[^\"]*\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
+				scan:         `database`,
+				requiredByte: '\\',
 			},
 			name: "Redact values for environment variables with names beginning with 'database'",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(\\\"name\\\":\\\"[^\"]*user[^\"]*\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
-				scan:  `user`,
+				regex:        `(?i)(\\\"name\\\":\\\"[^\"]*user[^\"]*\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`,
+				scan:         `user`,
+				requiredByte: '\\',
 			},
 			name: "Redact values for environment variables with names beginning with 'user'",
 		},
@@ -331,16 +340,18 @@ func getRedactors(path string, aliases ...string) ([]Redactor, error) {
 		// postgres://user:password@host:5432
 		{
 			regex: LineRedactor{
-				regex: `(?i)([a-z][a-z\d+.\-]*)(:\/\/)(?P<mask>[^:\"\/]+){1}(:)(?P<mask>[^@\"\/]+){1}(?P<host>@[^:\/\s\"]+){1}(?P<port>:[\d]+)?`,
-				scan:  `:\/\/[^:\"\/]+:[^@\"\/]+@`,
+				regex:        `(?i)([a-z][a-z\d+.\-]*)(:\/\/)(?P<mask>[^:\"\/]+){1}(:)(?P<mask>[^@\"\/]+){1}(?P<host>@[^:\/\s\"]+){1}(?P<port>:[\d]+)?`,
+				scan:         `:\/\/[^:\"\/]+:[^@\"\/]+@`,
+				requiredByte: '@',
 			},
 			name: "Redact connection strings with username and password",
 		},
 		// user:password@tcp(host:3309)/db-name
 		{
 			regex: LineRedactor{
-				regex: `\b(?P<mask>[^:\"\/]*){1}(:)(?P<mask>[^:\"\/]*){1}(@(?:tcp[46]?|unix)\()(?P<mask>[^:\"\/]*){1}(?P<port>:[\d]*)?(\)\/)(?P<mask>[\w\d\S-_]+){1}\b`,
-				scan:  `@(?:tcp|unix)`,
+				regex:        `\b(?P<mask>[^:\"\/]*){1}(:)(?P<mask>[^:\"\/]*){1}(@(?:tcp[46]?|unix)\()(?P<mask>[^:\"\/]*){1}(?P<port>:[\d]*)?(\)\/)(?P<mask>[\w\d\S-_]+){1}\b`,
+				scan:         `@(?:tcp|unix)`,
+				requiredByte: '@',
 			},
 			name: "Redact database connection strings that contain username and password",
 		},
@@ -349,8 +360,9 @@ func getRedactors(path string, aliases ...string) ([]Redactor, error) {
 		// the password runs to the @, so that slashes and colons in it are masked too.
 		{
 			regex: LineRedactor{
-				regex: `(?P<mask>[^:\"\/\s]*){1}(:)(?P<mask>[^@\"\s]*){1}(@(?:tcp[46]?|unix)\()`,
-				scan:  `@(?:tcp|unix)`,
+				regex:        `(?P<mask>[^:\"\/\s]*){1}(:)(?P<mask>[^@\"\s]*){1}(@(?:tcp[46]?|unix)\()`,
+				scan:         `@(?:tcp|unix)`,
+				requiredByte: '@',
 			},
 			name: "Redact database connection strings that contain username and password",
 		},
@@ -358,64 +370,73 @@ func getRedactors(path string, aliases ...string) ([]Redactor, error) {
 		// protocol://user:password@host:5432/db
 		{
 			regex: LineRedactor{
-				regex: `\b(\w*:\/\/)(?P<mask>[^:\"\/]*){1}(:)(?P<mask>[^:\"\/]*){1}(@)(?P<mask>[^:\"\/]*){1}(?P<port>:[\d]*)?(\/)(?P<mask>[\w\d\S-_]+){1}\b`,
-				scan:  `\b(\w*:\/\/)([^:\"\/]*)(:)([^@\"\/]*)(@)([^:\"\/]*)(:[\d]*)?(\/)([\w\d\S-_]+)\b`,
+				regex:        `\b(\w*:\/\/)(?P<mask>[^:\"\/]*){1}(:)(?P<mask>[^:\"\/]*){1}(@)(?P<mask>[^:\"\/]*){1}(?P<port>:[\d]*)?(\/)(?P<mask>[\w\d\S-_]+){1}\b`,
+				scan:         `\b(\w*:\/\/)([^:\"\/]*)(:)([^@\"\/]*)(@)([^:\"\/]*)(:[\d]*)?(\/)([\w\d\S-_]+)\b`,
+				requiredByte: '@',
 			},
 			name: "Redact database connection strings that contain username and password",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(Data Source *= *)(?P<mask>[^\;]+)(;)`,
-				scan:  `data source`,
+				regex:        `(?i)(Data Source *= *)(?P<mask>[^\;]+)(;)`,
+				scan:         `data source`,
+				requiredByte: ';',
 			},
 			name: "Redact 'Data Source' values commonly found in database connection strings",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(location *= *)(?P<mask>[^\;]+)(;)`,
-				scan:  `location`,
+				regex:        `(?i)(location *= *)(?P<mask>[^\;]+)(;)`,
+				scan:         `location`,
+				requiredByte: ';',
 			},
 			name: "Redact 'location' values commonly found in database connection strings",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(User ID *= *)(?P<mask>[^\;]+)(;)`,
-				scan:  `user id`,
+				regex:        `(?i)(User ID *= *)(?P<mask>[^\;]+)(;)`,
+				scan:         `user id`,
+				requiredByte: ';',
 			},
 			name: "Redact 'User ID' values commonly found in database connection strings",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(password *= *)(?P<mask>[^\;]+)(;)`,
-				scan:  `password`,
+				regex:        `(?i)(password *= *)(?P<mask>[^\;]+)(;)`,
+				scan:         `password`,
+				requiredByte: ';',
 			},
 			name: "Redact 'password' values commonly found in database connection strings",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(Server *= *)(?P<mask>[^\;]+)(;)`,
-				scan:  `server`,
+				regex:        `(?i)(Server *= *)(?P<mask>[^\;]+)(;)`,
+				scan:         `server`,
+				requiredByte: ';',
 			},
 			name: "Redact 'Server' values commonly found in database connection strings",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(Database *= *)(?P<mask>[^\;]+)(;)`,
-				scan:  `database`,
+				regex:        `(?i)(Database *= *)(?P<mask>[^\;]+)(;)`,
+				scan:         `database`,
+				requiredByte: ';',
 			},
 			name: "Redact 'Database' values commonly found in database connection strings",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(Uid *= *)(?P<mask>[^\;]+)(;)`,
-				scan:  `uid`,
+				regex:        `(?i)(Uid *= *)(?P<mask>[^\;]+)(;)`,
+				scan:         `uid`,
+				requiredByte: ';',
 			},
 			name: "Redact 'UID' values commonly found in database connection strings",
 		},
 		{
 			regex: LineRedactor{
-				regex: `(?i)(Pwd *= *)(?P<mask>[^\;]+)(;)`,
-				scan:  `pwd`,
+				regex:        `(?i)(Pwd *= *)(?P<mask>[^\;]+)(;)`,
+				scan:         `pwd`,
+				requiredByte: ';',
 			},
 			name: "Redact 'Pwd' values commonly found in database connection strings",
 		},
@@ -437,64 +458,72 @@ func getRedactors(path string, aliases ...string) ([]Redactor, error) {
 	}{
 		{
 			selector: LineRedactor{
-				regex: `(?i)"name": *"[^\"]*SECRET_?ACCESS_?KEY[^\"]*"`,
-				scan:  `secret_?access_?key`,
+				regex:        `(?i)"name": *"[^\"]*SECRET_?ACCESS_?KEY[^\"]*"`,
+				scan:         `secret_?access_?key`,
+				requiredByte: '"',
 			},
 			redactor: `(?i)("value": *")(?P<mask>.*[^\"]*)(")`,
 			name:     "Redact AWS Secret Access Key values in multiline JSON",
 		},
 		{
 			selector: LineRedactor{
-				regex: `(?i)"name": *"[^\"]*ACCESS_?KEY_?ID[^\"]*"`,
-				scan:  `access_?key_?id`,
+				regex:        `(?i)"name": *"[^\"]*ACCESS_?KEY_?ID[^\"]*"`,
+				scan:         `access_?key_?id`,
+				requiredByte: '"',
 			},
 			redactor: `(?i)("value": *")(?P<mask>.*[^\"]*)(")`,
 			name:     "Redact AWS Access Key ID values in multiline JSON",
 		},
 		{
 			selector: LineRedactor{
-				regex: `(?i)"name": *"[^\"]*OWNER_?ACCOUNT[^\"]*"`,
-				scan:  `owner_?account`,
+				regex:        `(?i)"name": *"[^\"]*OWNER_?ACCOUNT[^\"]*"`,
+				scan:         `owner_?account`,
+				requiredByte: '"',
 			},
 			redactor: `(?i)("value": *")(?P<mask>.*[^\"]*)(")`,
 			name:     "Redact AWS Owner and Account Numbers in multiline JSON",
 		},
 		{
 			selector: LineRedactor{
-				regex: `(?i)"name": *".*password[^\"]*"`,
-				scan:  `password`,
+				regex:        `(?i)"name": *".*password[^\"]*"`,
+				scan:         `password`,
+				requiredByte: '"',
 			},
 			redactor: `(?i)("value": *")(?P<mask>.*[^\"]*)(")`,
 			name:     "Redact password environment variables in multiline JSON",
 		},
 		{
 			selector: LineRedactor{
-				regex: `(?i)"name": *".*token[^\"]*"`,
-				scan:  `token`,
+				regex:        `(?i)"name": *".*token[^\"]*"`,
+				scan:         `token`,
+				requiredByte: '"',
 			},
 			redactor: `(?i)("value": *")(?P<mask>.*[^\"]*)(")`,
 			name:     "Redact values that look like API tokens in multiline JSON",
 		},
 		{
 			selector: LineRedactor{
-				regex: `(?i)"name": *".*database[^\"]*"`,
-				scan:  `database`,
+				regex:        `(?i)"name": *".*database[^\"]*"`,
+				scan:         `database`,
+				requiredByte: '"',
 			},
 			redactor: `(?i)("value": *")(?P<mask>.*[^\"]*)(")`,
 			name:     "Redact database connection strings in multiline JSON",
 		},
 		{
 			selector: LineRedactor{
-				regex: `(?i)"name": *".*user[^\"]*"`,
-				scan:  `user`,
+				regex:        `(?i)"name": *".*user[^\"]*"`,
+				scan:         `user`,
+				requiredByte: '"',
 			},
 			redactor: `(?i)("value": *")(?P<mask>.*[^\"]*)(")`,
 			name:     "Redact usernames in multiline JSON",
 		},
 		{
 			selector: LineRedactor{
-				regex: `(?i)"entity": *"(osd|client|mgr)\..*[^\"]*"`,
-				scan:  `(osd|client|mgr)`,
+				regex:        `(?i)"entity": *"(osd|client|mgr)\..*[^\"]*"`,
+				scan:         `(osd|client|mgr)`,
+				requiredByte: '"',
 			},
 			redactor: `(?i)("key": *")(?P<mask>.{38}==[^\"]*)(")`,
 			name:     "Redact 'key' values found in Ceph auth lists",
@@ -514,8 +543,9 @@ func getRedactors(path string, aliases ...string) ([]Redactor, error) {
 	// (indented JSON, where "name" and "value" land on separate lines).
 	for _, p := range credentialEnvNamePatterns {
 		single, err := NewSingleLineRedactor(LineRedactor{
-			regex: fmt.Sprintf(`(?i)(\\\"name\\\":\\\"[^\"]*%s[^\"]*\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`, p.pattern),
-			scan:  p.pattern,
+			regex:        fmt.Sprintf(`(?i)(\\\"name\\\":\\\"[^\"]*%s[^\"]*\\\",\\\"value\\\":\\\")(?P<mask>(?:\\\\\\"|[^\"])*)(\\\")`, p.pattern),
+			scan:         p.pattern,
+			requiredByte: '\\',
 		}, MASK_TEXT, path, fmt.Sprintf("Redact values for environment variables with names that look like %s", p.desc), true)
 		if err != nil {
 			return nil, err
@@ -523,8 +553,9 @@ func getRedactors(path string, aliases ...string) ([]Redactor, error) {
 		redactors = append(redactors, single)
 
 		multi, err := NewMultiLineRedactor(LineRedactor{
-			regex: fmt.Sprintf(`(?i)"name": *"[^\"]*%s[^\"]*"`, p.pattern),
-			scan:  p.pattern,
+			regex:        fmt.Sprintf(`(?i)"name": *"[^\"]*%s[^\"]*"`, p.pattern),
+			scan:         p.pattern,
+			requiredByte: '"',
 		}, `(?i)("value": *")(?P<mask>.*[^\"]*)(")`, MASK_TEXT, path, fmt.Sprintf("Redact environment variables that look like %s in multiline JSON", p.desc), true)
 		if err != nil {
 			return nil, err
@@ -612,32 +643,11 @@ func getTokenizedReplacementPatternWithPath(re *regexp.Regexp, line []byte, cont
 	return re.ReplaceAll(line, []byte(substStr))
 }
 
-func readLine(r *bufio.Reader) ([]byte, error) {
-	var completeLine []byte
-	for {
-		var line []byte
-		line, isPrefix, err := r.ReadLine()
-		if err != nil {
-			return nil, err
-		}
-
-		completeLine = append(completeLine, line...)
-		if !isPrefix {
-			break
-		}
-	}
-	return completeLine, nil
-}
-
 func addRedaction(redaction Redaction) {
-	pendingRedactions.Add(1)
-	go func(redaction Redaction) {
-		redactionListMut.Lock()
-		defer redactionListMut.Unlock()
-		defer pendingRedactions.Done()
-		allRedactions.ByRedactor[redaction.RedactorName] = append(allRedactions.ByRedactor[redaction.RedactorName], redaction)
-		allRedactions.ByFile[redaction.File] = append(allRedactions.ByFile[redaction.File], redaction)
-	}(redaction)
+	redactionListMut.Lock()
+	defer redactionListMut.Unlock()
+	allRedactions.ByRedactor[redaction.RedactorName] = append(allRedactions.ByRedactor[redaction.RedactorName], redaction)
+	allRedactions.ByFile[redaction.File] = append(allRedactions.ByFile[redaction.File], redaction)
 }
 
 func redactorName(redactorNum, withinRedactorNum int, redactorName, redactorType string) string {
