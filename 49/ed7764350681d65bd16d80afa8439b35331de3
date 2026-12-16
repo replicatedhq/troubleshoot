@@ -1,0 +1,24 @@
+pkg/collect/host_copy_unix_test.go
+  s_6be37557abb75d::t_97c1980c9da227 1-51
+pkg/collect/redact_stream_test.go
+  s_6be37557abb75d::t_3136ce888a6dc8 105-138
+pkg/collect/result.go
+  s_6be37557abb75d::t_f3eba6ec1143c0 14,248-250,260-275
+  s_6be37557abb75d::t_b2fe1572a89f87 276-278
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "49ed7764350681d65bd16d80afa8439b35331de3",
+  "prompts": {},
+  "sessions": {
+    "s_6be37557abb75d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27fe0-c0c1-77a0-8b92-708bb92c3b0a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
