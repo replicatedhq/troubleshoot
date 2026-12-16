@@ -1,0 +1,35 @@
+internal/util/util.go
+  s_6be37557abb75d::t_df02b5267ce2fd 11,54-56,58
+pkg/redact/yaml_test.go
+  s_6be37557abb75d::t_5b5032148af2d8 13
+pkg/redact/yaml.go
+  s_6be37557abb75d::t_7a1c2da98ab291 28
+cmd/troubleshoot/cli/run_test.go
+  s_6be37557abb75d::t_df02b5267ce2fd 550-558
+cmd/troubleshoot/cli/run.go
+  s_6be37557abb75d::t_df02b5267ce2fd 474
+pkg/supportbundle/load.go
+  s_6be37557abb75d::t_df02b5267ce2fd 21,29-34,36,38-39,41,43,96,125,129,311-316,318-321,323-330,332,335-340,343
+pkg/supportbundle/supportbundle.go
+  s_6be37557abb75d::t_df02b5267ce2fd 84-85,292,297-303,308
+pkg/supportbundle/redact_test.go
+  s_6be37557abb75d::t_5d25c5cae5efa9 20,27-28,34-40,42-47,49-54,57-59,67,81
+pkg/collect/redact_exclusions_test.go
+  s_6be37557abb75d::t_6f81958796315d 114-129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3514839d756d3e555eb8743a87ef932e177504d9",
+  "prompts": {},
+  "sessions": {
+    "s_6be37557abb75d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27fe0-c0c1-77a0-8b92-708bb92c3b0a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
