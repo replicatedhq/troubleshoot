@@ -2,6 +2,7 @@ package redact
 
 import (
 	"bufio"
+	"errors"
 	"io"
 
 	"github.com/replicatedhq/troubleshoot/pkg/constants"
@@ -19,11 +20,25 @@ type LineReader struct {
 	reader *bufio.Reader
 }
 
+// ReadSlice uses ErrBufferFull for long lines and also forwards errors from
+// its source. Keep the two distinct even when a failing read fills the buffer.
+var errSourceBufferFull = errors.New("line reader source buffer full")
+
+type lineSource struct{ io.Reader }
+
+func (s lineSource) Read(p []byte) (int, error) {
+	n, err := s.Reader.Read(p)
+	if err == bufio.ErrBufferFull {
+		return n, errSourceBufferFull
+	}
+	return n, err
+}
+
 // NewLineReader creates a new LineReader that reads from the given io.Reader.
-// The reader is wrapped in a bufio.Reader for efficient byte-by-byte reading.
+// Reads are buffered, including lines longer than the underlying buffer.
 func NewLineReader(r io.Reader) *LineReader {
 	return &LineReader{
-		reader: bufio.NewReader(r),
+		reader: bufio.NewReaderSize(lineSource{r}, 64*1024),
 	}
 }
 
@@ -65,40 +80,30 @@ func NewLineReader(r io.Reader) *LineReader {
 //	    }
 //	}
 func (lr *LineReader) ReadLine() ([]byte, bool, error) {
-	// Initialize line as empty slice (not nil) to ensure consistent return values
-	// Empty lines (just \n) should return []byte{}, not nil
-	line := []byte{}
+	return lr.readLine([]byte{})
+}
 
+// readLine allows the pipeline to reuse its previous line. ReadLine callers
+// still own the returned bytes, even after the next call.
+func (lr *LineReader) readLine(line []byte) ([]byte, bool, error) {
 	for {
-		b, err := lr.reader.ReadByte()
-
-		// Handle errors
-		if err == io.EOF {
-			if len(line) > 0 {
-				// Last line without newline - return the content we have
-				return line, false, io.EOF
-			}
-			// Nothing left to read - empty file or end of content
-			return nil, false, io.EOF
+		part, err := lr.reader.ReadSlice('\n')
+		if err == nil {
+			part = part[:len(part)-1] // Retain any preceding carriage return.
 		}
-		if err != nil {
-			// Non-EOF error encountered
-			return line, false, err
-		}
-
-		// Found newline character
-		if b == '\n' {
-			// Return the line (may be empty for blank lines)
-			return line, true, nil
-		}
-
-		// Accumulate byte into line buffer
-		line = append(line, b)
-
-		// Check buffer limit to prevent memory exhaustion
-		// This is especially important for binary files without newlines
-		if len(line) > constants.SCANNER_MAX_SIZE {
+		if len(line)+len(part) > constants.SCANNER_MAX_SIZE {
 			return nil, false, bufio.ErrTooLong
 		}
+		line = append(line, part...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err == errSourceBufferFull {
+			return line, false, bufio.ErrBufferFull
+		}
+		if err == io.EOF && len(line) == 0 {
+			return nil, false, io.EOF
+		}
+		return line, err == nil, err
 	}
 }

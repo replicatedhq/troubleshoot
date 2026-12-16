@@ -18,9 +18,8 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// Default cap on concurrent file redactors. Each redactor also spawns
-// goroutines to redact files in tar archives and goroutines for each
-// redactor spec, so the ceiling is intentionally low.
+// Default cap on concurrent file redactors. Archives can in turn start
+// additional workers for their contents.
 const DefaultMaxConcurrentRedactors = 10
 
 // MaxConcurrentRedactorsEnvVar is the environment variable name used to
@@ -237,32 +236,26 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 				return
 			}
 
-			// Fully consume the redacted reader into a buffer while the source file is still open
-			// This is required on Windows where we can't delete a file that's open
-			var redactedBuf bytes.Buffer
-			_, err = io.Copy(&redactedBuf, redacted)
-			if err != nil {
-				errorCh <- errors.Wrap(err, "failed to read redacted data")
-				return
-			}
-
-			// Close the reader now that we've consumed all the data (Windows safety)
-			if err := readerCloseFn(); err != nil {
-				klog.Warningf("Failed to close reader for %s: %v", file, err)
-				errorCh <- errors.Wrap(err, "failed to close reader")
-				return
-			}
-			readerCloseFn = nil
-
-			// In-memory results share a single map. Disk workers own distinct paths.
 			if bundlePath == "" {
+				data, err := io.ReadAll(redacted)
+				if err != nil {
+					errorCh <- errors.Wrapf(err, "failed to read redacted data for %s", file)
+					return
+				}
+				// Workers read from targets, so only the map assignment needs a lock.
 				memoryMu.Lock()
-				defer memoryMu.Unlock()
-			}
-			err = input.ReplaceResult(bundlePath, file, &redactedBuf)
-			if err != nil {
-				errorCh <- errors.Wrap(err, "failed to create redacted result")
+				input[file] = data
+				memoryMu.Unlock()
 				return
+			}
+
+			err = replaceFile(filepath.Join(bundlePath, file), redacted, func() error {
+				closeReader := readerCloseFn
+				readerCloseFn = nil
+				return closeReader()
+			})
+			if err != nil {
+				errorCh <- errors.Wrapf(err, "failed to create redacted result for %s", file)
 			}
 		}()
 	}

@@ -21,6 +21,41 @@ func TestNewLineReader(t *testing.T) {
 	require.NotNil(t, lr.reader)
 }
 
+type bufferFullReader struct {
+	data  []byte
+	reads int
+}
+
+func (r *bufferFullReader) Read(p []byte) (int, error) {
+	r.reads++
+	if r.reads > 2 {
+		return 0, io.ErrNoProgress // Bound retries if the regression returns.
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, bufio.ErrBufferFull
+}
+
+func TestLineReader_SourceBufferFull(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"no progress", ""},
+		{"partial line", "password=secret;"},
+		{"full buffer", strings.Repeat("x", 64*1024)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &bufferFullReader{data: []byte(tc.data)}
+			line, newline, err := NewLineReader(src).ReadLine()
+			require.Equal(t, bufio.ErrBufferFull, err)
+			require.Equal(t, 1, src.reads)
+			require.False(t, newline)
+			require.Equal(t, tc.data, string(line))
+		})
+	}
+}
+
 // Test 1.8: Empty file → (nil, false, io.EOF)
 func TestLineReader_EmptyFile(t *testing.T) {
 	lr := NewLineReader(strings.NewReader(""))

@@ -271,6 +271,41 @@ func TestLiteralRedactor_Tokenization(t *testing.T) {
 	require.Contains(t, string(result), "password=")
 }
 
+func TestLiteralRedactor_TokenizesOnlyMatchingLines(t *testing.T) {
+	ResetRedactionList()
+	ResetGlobalTokenizer()
+	EnableTokenization()
+	t.Cleanup(ResetGlobalTokenizer)
+	t.Cleanup(ResetRedactionList)
+
+	const literal = "secret123"
+	tokenizer := GetGlobalTokenizer()
+	redactFile := func(path, input string) string {
+		t.Helper()
+		r := literalString([]byte(literal), path, t.Name())
+		out, err := io.ReadAll(r.Redact(strings.NewReader(input), path))
+		require.NoError(t, err)
+		return string(out)
+	}
+
+	require.Equal(t, "first\nsecond\n", redactFile("clean.log", "first\nsecond\n"))
+	require.Empty(t, tokenizer.GetRedactionMap("test").Tokens)
+	require.Zero(t, tokenizer.GetCacheStats().Total)
+
+	out := redactFile("mixed.log", "first\nsecret123\nthird")
+	mapping := tokenizer.GetRedactionMap("test")
+	require.Len(t, mapping.Tokens, 1)
+	for token, value := range mapping.Tokens {
+		require.Equal(t, literal, value)
+		require.Equal(t, "first\n"+token+"\nthird", out)
+		require.Equal(t, []string{"mixed.log"}, mapping.SecretRefs[token])
+	}
+	require.Len(t, mapping.Stats.FileCoverage, 1)
+	require.Equal(t, 1, mapping.Stats.FileCoverage["mixed.log"].SecretsFound)
+	require.Equal(t, 1, mapping.Stats.FileCoverage["mixed.log"].TokensUsed)
+	require.Zero(t, mapping.Stats.DuplicateCount)
+}
+
 // Test 4.19: Redaction count accurate
 func TestLiteralRedactor_RedactionCount(t *testing.T) {
 	ResetRedactionList()

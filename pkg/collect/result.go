@@ -2,6 +2,7 @@ package collect
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -187,7 +189,12 @@ func (r CollectorResult) ReplaceResult(bundlePath string, relativePath string, r
 		return nil
 	}
 
-	targetPath := filepath.Join(bundlePath, relativePath)
+	return replaceFile(filepath.Join(bundlePath, relativePath), reader, nil)
+}
+
+// replaceFile streams into a sibling file. When reader depends on the target,
+// closeSource releases it after the last read and before replacement (Windows).
+func replaceFile(targetPath string, reader io.Reader, closeSource func() error) error {
 	targetDir := filepath.Dir(targetPath)
 
 	// Ensure the target directory exists
@@ -215,10 +222,13 @@ func (r CollectorResult) ReplaceResult(bundlePath string, relativePath string, r
 		}
 	}()
 
-	// Write data to the temporary file
-	_, err = io.Copy(tmpFile, reader)
-	if err != nil {
+	// Hide File.ReadFrom so bufio doesn't bypass the buffer for line-sized reads.
+	w := bufio.NewWriterSize(struct{ io.Writer }{tmpFile}, 64*1024)
+	if _, err = io.Copy(w, reader); err != nil {
 		return errors.Wrap(err, "failed to write tmp file")
+	}
+	if err = w.Flush(); err != nil {
+		return errors.Wrap(err, "failed to flush tmp file")
 	}
 
 	// Close the file to ensure all data is written
@@ -227,20 +237,42 @@ func (r CollectorResult) ReplaceResult(bundlePath string, relativePath string, r
 	}
 	tmpFile = nil // Prevent defer from closing again
 
-	// On Windows, we need to remove the target file first before renaming
-	// On Unix, os.Rename will atomically replace the file
-	if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
-		return errors.Wrap(err, "failed to remove existing file")
+	if closeSource != nil {
+		if err := closeSource(); err != nil {
+			return errors.Wrap(err, "failed to close source file")
+		}
 	}
 
-	// Rename temp file to target
+	// Rename over the original directly so a failure doesn't leave a missing file.
 	err = os.Rename(tmpFileName, targetPath)
+	if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+		err = retryReadOnlyRename(tmpFileName, targetPath, err)
+	}
 	if err != nil {
 		return errors.Wrap(err, "failed to rename tmp file")
 	}
 	// If rename succeeded, no need to clean up the temp file path
 	cleanupNeeded = false
 
+	return nil
+}
+
+// Windows rejects renaming over a read-only file. Only clear the attribute
+// for a regular file, and put it back if the replacement still fails.
+func retryReadOnlyRename(src, dst string, renameErr error) error {
+	info, err := os.Lstat(dst)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&0200 != 0 {
+		return renameErr
+	}
+	if err := os.Chmod(dst, info.Mode()|0200); err != nil {
+		return errors.Wrap(err, "failed to clear read-only attribute")
+	}
+	if err := os.Rename(src, dst); err != nil {
+		if restoreErr := os.Chmod(dst, info.Mode()); restoreErr != nil {
+			return fmt.Errorf("%w (failed to restore read-only attribute: %w)", err, restoreErr)
+		}
+		return err
+	}
 	return nil
 }
 

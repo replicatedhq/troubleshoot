@@ -116,7 +116,7 @@ func Test_NewMultiLineRedactor(t *testing.T) {
 	}
 }
 
-func Test_writeBytes(t *testing.T) {
+func TestMultiLineRedactor_FragmentedInput(t *testing.T) {
 	tests := []struct {
 		name       string
 		inputBytes [][]byte
@@ -144,11 +144,15 @@ func Test_writeBytes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var w strings.Builder
-			err := writeBytes(&w, tt.inputBytes...)
+			var parts []io.Reader
+			for _, part := range tt.inputBytes {
+				parts = append(parts, bytes.NewReader(part))
+			}
+			r, err := NewMultiLineRedactor(LineRedactor{regex: "selector"}, "value", MASK_TEXT, "testfile", "test", false)
 			require.NoError(t, err)
-
-			assert.Equal(t, tt.want, w.String())
+			out, err := io.ReadAll(r.Redact(io.MultiReader(parts...), "testfile"))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, string(out))
 		})
 	}
 }
