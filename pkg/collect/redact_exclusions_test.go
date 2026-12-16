@@ -111,3 +111,19 @@ func TestBuiltinExclusionsRequireAllAliases(t *testing.T) {
 		})
 	}
 }
+
+func TestBuiltinExclusionsKeepYAMLRulesOnLiteralPaths(t *testing.T) {
+	t.Cleanup(redact.ResetRedactionList)
+	const file = "exports/db[1].yaml"
+	input := CollectorResult{file: []byte("dsn: postgres://user:pass@host/db\n")}
+	policy, err := redact.NewPolicy(v1beta2.RedactorSpec{
+		BuiltinRedactors: &v1beta2.BuiltinRedactors{ExcludeFiles: []string{"exports/*.yaml"}},
+		Redactors: []*v1beta2.Redact{{
+			FileSelector: v1beta2.FileSelector{File: "exports/*.yaml"},
+			Removals:     v1beta2.Removals{YamlPath: []string{"dsn"}},
+		}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, RedactResultWithPolicy("", input, policy))
+	require.Equal(t, "dsn: '***HIDDEN***'\n", string(input[file]))
+}

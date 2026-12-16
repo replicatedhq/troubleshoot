@@ -10,6 +10,7 @@ import (
 )
 
 func TestNewYamlRedactor(t *testing.T) {
+	ResetRedactionList()
 	tests := []struct {
 		name           string
 		path           []string

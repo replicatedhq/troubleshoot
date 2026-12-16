@@ -18,6 +18,7 @@ import (
 	"github.com/replicatedhq/troubleshoot/pkg/specs"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/yaml"
 )
 
 // loadFromSecret is a package-level hook so tests can stub out cluster access.
@@ -25,19 +26,21 @@ var loadFromSecret = specs.LoadFromSecret
 
 // GetSupportBundleFromURI downloads and parses a support bundle from a URI and returns a SupportBundle object
 func GetSupportBundleFromURI(bundleURI string) (*troubleshootv1beta2.SupportBundle, error) {
-	collectorContent, err := LoadSupportBundleSpec(bundleURI)
+	bundle, _, err := loadBundleDocuments(bundleURI)
+	return bundle, err
+}
+
+func loadBundleDocuments(bundleURI string) (*troubleshootv1beta2.SupportBundle, []string, error) {
+	content, err := LoadSupportBundleSpec(bundleURI)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to load collector spec")
+		return nil, nil, errors.Wrap(err, "failed to load collector spec")
 	}
-
-	multidocs := strings.Split(string(collectorContent), "\n---\n")
-
-	supportbundle, err := ParseSupportBundle([]byte(multidocs[0]), true)
+	docs := util.SplitYAML(string(content))
+	bundle, err := ParseSupportBundle([]byte(docs[0]), true)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to parse collector")
+		return nil, nil, errors.Wrap(err, "failed to parse collector")
 	}
-
-	return supportbundle, nil
+	return bundle, docs[1:], nil
 }
 
 // ParseSupportBundle parses a support bundle from a byte array into a SupportBundle object
@@ -90,7 +93,7 @@ func ParseSupportBundle(doc []byte, followURI bool) (*troubleshootv1beta2.Suppor
 				return supportBundle, nil
 			}
 
-			multidocs := strings.Split(string(upstreamSupportBundleContent), "\n---\n")
+			multidocs := util.SplitYAML(string(upstreamSupportBundleContent))
 
 			upstreamSupportBundle, err := ParseSupportBundle([]byte(multidocs[0]), false)
 			if err != nil {
@@ -119,11 +122,11 @@ func GetRedactorFromURI(redactorURI string) (*troubleshootv1beta2.Redactor, erro
 		return nil, errors.Wrapf(err, "failed to load redactor spec %s", redactorURI)
 	}
 
-	redactor, ok, err := toRedactGVK([]byte(redactorContent))
+	redactor, err := parseRedactorDocuments(util.SplitYAML(string(redactorContent)))
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to parse redactor from doc")
 	}
-	if !ok {
+	if redactor == nil {
 		return nil, fmt.Errorf("%s is not a troubleshootv1beta2 redactor type", redactorURI)
 	}
 
@@ -305,21 +308,39 @@ func loadSpecFromURL(arg string) ([]byte, error) {
 // ParseRedactorsFromDocs parses a slice of YAML docs and returns a slice of Redactors
 // We will deprecate this in favour of use loader.LoadSpecs once the new API is stable
 func ParseRedactorsFromDocs(docs []string) ([]*troubleshootv1beta2.Redact, error) {
-	var redactors []*troubleshootv1beta2.Redact
+	r, err := parseRedactorDocuments(docs)
+	if err != nil || r == nil {
+		return nil, err
+	}
+	return r.Spec.Redactors, nil
+}
 
+// Keep every Redactor in a multi-document input. A later document may
+// contain the only custom rule protecting a file excluded by an earlier one.
+func parseRedactorDocuments(docs []string) (*troubleshootv1beta2.Redactor, error) {
+	var merged *troubleshootv1beta2.Redactor
 	for i, doc := range docs {
-		multidocRedactors, ok, err := toRedactGVK([]byte(doc))
-		if err != nil {
-			return nil, errors.Wrapf(err, "failed to parse redactor from doc %d", i)
+		var meta metav1.TypeMeta
+		if err := yaml.Unmarshal([]byte(doc), &meta); err != nil {
+			return nil, errors.Wrapf(err, "failed to parse document %d", i+1)
 		}
-		if !ok {
+		if meta.Kind != "Redactor" {
 			continue
 		}
-
-		redactors = append(redactors, multidocRedactors.Spec.Redactors...)
+		r, ok, err := toRedactGVK([]byte(doc))
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to parse redactor from doc %d", i+1)
+		}
+		if !ok {
+			return nil, errors.Errorf("invalid Redactor document %d", i+1)
+		}
+		if merged == nil {
+			merged = r
+		} else {
+			merged.Spec.AppendRules(r.Spec)
+		}
 	}
-
-	return redactors, nil
+	return merged, nil
 }
 
 func toRedactGVK(doc []byte) (*troubleshootv1beta2.Redactor, bool, error) {

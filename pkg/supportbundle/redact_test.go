@@ -17,38 +17,46 @@ func TestCollectSupportBundleFromURIBuiltinExclusions(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "app.log")
 	require.NoError(t, os.WriteFile(log, []byte("password=original; clientID\n"), 0600))
-	bundle := testutils.ServeFromFilePath(t, fmt.Sprintf(`
+	bundle := fmt.Sprintf(`
 apiVersion: troubleshoot.sh/v1beta2
 kind: SupportBundle
 spec:
   hostCollectors:
     - copy:
         path: %q
-`, log))
-	rules := testutils.ServeFromFilePath(t, `
+`, log)
+	rules := `
 apiVersion: troubleshoot.sh/v1beta2
 kind: Redactor
 spec:
   redactors:
     - removals: {values: [clientID]}
-`)
+`
+	const exclusion = `apiVersion: troubleshoot.sh/v1beta2
+kind: Redactor
+spec:
+  builtinRedactors: {excludeFiles: ["host-collectors/copy/*.log"]}
+`
+	t.Cleanup(redact.ResetRedactionList)
 	for _, tc := range []struct {
-		name    string
-		extra   string
-		want    string
-		wantErr string
+		name      string
+		embedded  string
+		redactors []string
+		excluded  bool
+		want      string
+		wantErr   string
 	}{
-		{"default", "", "password=***HIDDEN***; ***HIDDEN***\n", ""},
-		{"excluded", `builtinRedactors: {excludeFiles: ["host-collectors/copy/*.log"]}`, "password=original; ***HIDDEN***\n", ""},
-		{"invalid glob", `builtinRedactors: {excludeFiles: ["["]}`, "", "builtinRedactors.excludeFiles[0]"},
-		{"invalid custom rule", `redactors: [{removals: {regex: [{redactor: "["}]}}]`, "", "failed to redact collector results"},
+		{name: "separate URIs", redactors: []string{rules, exclusion}, excluded: true, want: "password=original; ***HIDDEN***\n"},
+		{name: "multi-document URI", redactors: []string{exclusion + "--- # custom rules\r\n" + rules}, excluded: true, want: "password=original; ***HIDDEN***\n"},
+		{name: "embedded", embedded: "---\n" + exclusion + "---\n" + rules, excluded: true, want: "password=original; ***HIDDEN***\n"},
+		{name: "default", redactors: []string{rules}, want: "password=***HIDDEN***; ***HIDDEN***\n"},
+		{name: "invalid glob", redactors: []string{"apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  builtinRedactors: {excludeFiles: ['[']}"}, wantErr: "builtinRedactors.excludeFiles[0]"},
+		{name: "invalid custom rule", redactors: []string{exclusion + "---\napiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{removals: {regex: [{redactor: '['}]}}]"}, wantErr: "failed to redact collector results"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			redact.ResetRedactionList()
-			t.Cleanup(redact.ResetRedactionList)
-			uris := []string{rules}
-			if tc.extra != "" {
-				uris = append(uris, testutils.ServeFromFilePath(t, "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  "+tc.extra+"\n"))
+			var uris []string
+			for _, spec := range tc.redactors {
+				uris = append(uris, testutils.ServeFromFilePath(t, spec))
 			}
 			opts := SupportBundleCreateOpts{
 				KubernetesRestConfig: &rest.Config{},
@@ -56,7 +64,7 @@ spec:
 				Redact:               true,
 				OutputPath:           filepath.Join(t.TempDir(), "bundle.tar.gz"),
 			}
-			resp, err := CollectSupportBundleFromURI(bundle, uris, opts)
+			resp, err := CollectSupportBundleFromURI(testutils.ServeFromFilePath(t, bundle+tc.embedded), uris, opts)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				require.NoFileExists(t, opts.OutputPath)
@@ -70,7 +78,7 @@ spec:
 			got, err := os.ReadFile(filepath.Join(root, file))
 			require.NoError(t, err)
 			require.Equal(t, tc.want, string(got))
-			if tc.extra != "" {
+			if tc.excluded {
 				require.Equal(t, []string{file}, redact.GetRedactionList().SkippedBuiltinRedactors)
 			} else {
 				require.Empty(t, redact.GetRedactionList().SkippedBuiltinRedactors)

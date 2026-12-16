@@ -471,7 +471,7 @@ func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) 
 
 	additionalRedactors := &troubleshootv1beta2.Redactor{
 		TypeMeta: metav1.TypeMeta{
-			APIVersion: "troubleshoot.replicated.com/v1beta2",
+			APIVersion: constants.Troubleshootv1beta2Kind,
 			Kind:       "Redactor",
 		},
 		ObjectMeta: metav1.ObjectMeta{

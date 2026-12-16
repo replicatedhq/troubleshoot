@@ -547,4 +547,13 @@ spec:
 	require.NotNil(t, got.Spec.BuiltinRedactors)
 	require.ElementsMatch(t, []string{"exports/*.log", "other.log"}, got.Spec.BuiltinRedactors.ExcludeFiles)
 	require.Len(t, got.Spec.Redactors, 1)
+
+	// A merged spec printed by --dry-run must be accepted as CLI input.
+	merged := loader.TroubleshootKinds{RedactorsV1Beta2: []troubleshootv1beta2.Redactor{*got}}
+	out, err := merged.ToYaml()
+	require.NoError(t, err)
+	parsed, err := loader.LoadSpecs(context.Background(), loader.LoadOptions{RawSpec: out})
+	require.NoError(t, err)
+	require.Len(t, parsed.RedactorsV1Beta2, 1)
+	require.Equal(t, got.Spec, parsed.RedactorsV1Beta2[0].Spec)
 }

@@ -81,6 +81,8 @@ func CollectSupportBundleFromSpec(
 	spec *troubleshootv1beta2.SupportBundleSpec, additionalRedactors *troubleshootv1beta2.Redactor, opts SupportBundleCreateOpts,
 ) (*SupportBundleResponse, error) {
 
+	// Each SDK call produces its own report, including calls with redaction disabled.
+	redact.ResetRedactionList()
 	resultsResponse := SupportBundleResponse{}
 
 	if opts.KubernetesRestConfig == nil {
@@ -287,16 +289,23 @@ func CollectSupportBundleFromSpec(
 // collectors, analyzers and after collection steps. Input arguments are the URIs of the support bundle and redactor specs.
 // The support bundle is archived in the OS temp folder (os.TempDir()).
 func CollectSupportBundleFromURI(specURI string, redactorURIs []string, opts SupportBundleCreateOpts) (*SupportBundleResponse, error) {
-	supportBundle, err := GetSupportBundleFromURI(specURI)
+	supportBundle, docs, err := loadBundleDocuments(specURI)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not bundle from URI")
 	}
 
+	additionalRedactors, err := parseRedactorDocuments(docs)
+	if err != nil {
+		return nil, err
+	}
+	if additionalRedactors == nil {
+		additionalRedactors = &troubleshootv1beta2.Redactor{}
+	}
 	redactors, err := GetRedactorSpecFromURIs(redactorURIs)
 	if err != nil {
 		return nil, err
 	}
-	additionalRedactors := &troubleshootv1beta2.Redactor{Spec: redactors}
+	additionalRedactors.Spec.AppendRules(redactors)
 
 	return CollectSupportBundleFromSpec(&supportBundle.Spec, additionalRedactors, opts)
 }

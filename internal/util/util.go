@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/user"
+	"regexp"
 	"strings"
 	"text/template"
 
@@ -50,8 +51,11 @@ func AppName(name string) string {
 	return strings.Join(casedWords, " ")
 }
 
+// A document separator may include a comment or use Windows line endings.
+var yamlSeparator = regexp.MustCompile(`\r?\n---(?:[ \t]+(?:#[^\r\n]*)?)?\r?\n`)
+
 func SplitYAML(doc string) []string {
-	return strings.Split(doc, "\n---\n")
+	return yamlSeparator.Split(doc, -1)
 }
 
 func EstimateNumberOfLines(text string) int {
