@@ -1,0 +1,65 @@
+examples/redact/builtin-exclusions.yaml
+  s_6be37557abb75d::t_fa022407cb6289 1-17
+internal/specs/specs.go
+  s_6be37557abb75d::t_fa022407cb6289 248-256
+internal/specs/specs_test.go
+  s_6be37557abb75d::t_fa022407cb6289 391-424
+schemas/redactor-troubleshoot-v1beta2.json
+  s_6be37557abb75d::t_176e24ee7cc43d 20-32
+cmd/troubleshoot/cli/run_test.go
+  s_6be37557abb75d::t_984ab00a114ed2 518-550
+pkg/collect/redact_stream_test.go
+  s_6be37557abb75d::t_984ab00a114ed2 182-187
+README.md
+  s_6be37557abb75d::t_fa022407cb6289 48-58
+pkg/supportbundle/supportbundle.go
+  s_6be37557abb75d::t_e6a3506f726739 94-102,157,165,187-194,295,299
+pkg/apis/troubleshoot/v1beta2/redact_types.go
+  s_6be37557abb75d::t_76b0d3eafd8817 26-45
+  s_6be37557abb75d::t_125ee80c9eb41b 25
+pkg/apis/troubleshoot/v1beta3/aliases.go
+  s_6be37557abb75d::t_76b0d3eafd8817 116
+cmd/troubleshoot/cli/redact.go
+  s_6be37557abb75d::t_e6a3506f726739 11,22-25,38-42,61
+pkg/apis/troubleshoot/v1beta2/zz_generated.deepcopy.go
+  s_6be37557abb75d::t_f8fb6e9b9b9c59 490-508,3982-3986
+  s_6be37557abb75d::t_c6ed60a94d379f 489
+pkg/redact/redact.go
+  s_6be37557abb75d::t_fa022407cb6289 157-162,194,196
+  s_6be37557abb75d::t_e6a3506f726739 89-91,127,168
+  s_6be37557abb75d::t_c91e7812ddfef7 8,88,117-118,122-126,128-156,163-164,166-167,169-188,190,192-193,195,197-201,203-208,212,217,220,226-230
+docs/support-bundle_redact.md
+  s_6be37557abb75d::t_e6a3506f726739 7-10
+pkg/collect/redact_exclusions_test.go
+  s_6be37557abb75d::t_984ab00a114ed2 1-113
+cmd/troubleshoot/cli/run.go
+  s_6be37557abb75d::t_e6a3506f726739 90,482
+pkg/supportbundle/load.go
+  s_6be37557abb75d::t_e6a3506f726739 133-134,136-141,143-149,151,153
+pkg/collect/redact.go
+  s_6be37557abb75d::t_c91e7812ddfef7 135-140,159-173,208,230-232,251,265
+config/crds/troubleshoot.sh_redactors.yaml
+  s_6be37557abb75d::t_f8fb6e9b9b9c59 42-52
+pkg/supportbundle/redact_test.go
+  s_6be37557abb75d::t_bbcc3c8bc2c6c4 10,66
+  s_6be37557abb75d::t_1c5221b251d31d 1-9,11-65,67-80
+pkg/supportbundle/collect.go
+  s_6be37557abb75d::t_e6a3506f726739 47,54,201-202,204-207,209-214,216
+  s_6be37557abb75d::t_fa022407cb6289 49,51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1bce7e4f469d8d2d66dc9ea2279acb5ce2f17c1c",
+  "prompts": {},
+  "sessions": {
+    "s_6be37557abb75d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27fe0-c0c1-77a0-8b92-708bb92c3b0a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
