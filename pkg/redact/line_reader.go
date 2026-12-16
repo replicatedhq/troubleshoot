@@ -2,6 +2,7 @@ package redact
 
 import (
 	"bufio"
+	"errors"
 	"io"
 
 	"github.com/replicatedhq/troubleshoot/pkg/constants"
@@ -19,11 +20,25 @@ type LineReader struct {
 	reader *bufio.Reader
 }
 
+// ReadSlice uses ErrBufferFull for long lines and also forwards errors from
+// its source. Keep the two distinct even when a failing read fills the buffer.
+var errSourceBufferFull = errors.New("line reader source buffer full")
+
+type lineSource struct{ io.Reader }
+
+func (s lineSource) Read(p []byte) (int, error) {
+	n, err := s.Reader.Read(p)
+	if err == bufio.ErrBufferFull {
+		return n, errSourceBufferFull
+	}
+	return n, err
+}
+
 // NewLineReader creates a new LineReader that reads from the given io.Reader.
 // Reads are buffered, including lines longer than the underlying buffer.
 func NewLineReader(r io.Reader) *LineReader {
 	return &LineReader{
-		reader: bufio.NewReaderSize(r, 64*1024),
+		reader: bufio.NewReaderSize(lineSource{r}, 64*1024),
 	}
 }
 
@@ -82,6 +97,9 @@ func (lr *LineReader) readLine(line []byte) ([]byte, bool, error) {
 		line = append(line, part...)
 		if err == bufio.ErrBufferFull {
 			continue
+		}
+		if err == errSourceBufferFull {
+			return line, false, bufio.ErrBufferFull
 		}
 		if err == io.EOF && len(line) == 0 {
 			return nil, false, io.EOF
