@@ -17,6 +17,19 @@
       "description": "RedactorSpec defines the desired state of Redactor",
       "type": "object",
       "properties": {
+        "builtinRedactors": {
+          "description": "BuiltinRedactors configures the default redaction rules.",
+          "type": "object",
+          "properties": {
+            "excludeFiles": {
+              "description": "ExcludeFiles lists bundle-relative file globs to skip when applying built-in\nredactors. Matching custom redactors still run. Use only for reviewed data.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "redactors": {
           "type": "array",
           "items": {

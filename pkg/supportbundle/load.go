@@ -130,22 +130,27 @@ func GetRedactorFromURI(redactorURI string) (*troubleshootv1beta2.Redactor, erro
 	return redactor, nil
 }
 
-// GetRedactorsFromURIs parses redactors from a URIs Redactor objects
-// We will deprecate this in favour of use loader.LoadSpecs once the new API is stable
+// GetRedactorsFromURIs returns only custom rules. Use GetRedactorSpecFromURIs
+// to preserve built-in redactor configuration as well.
 func GetRedactorsFromURIs(redactorURIs []string) ([]*troubleshootv1beta2.Redact, error) {
-	redactors := []*troubleshootv1beta2.Redact{}
-	for _, redactor := range redactorURIs {
-		redactorObj, err := GetRedactorFromURI(redactor)
-		if err != nil {
-			return nil, err
-		}
-
-		if redactorObj != nil {
-			redactors = append(redactors, redactorObj.Spec.Redactors...)
-		}
+	spec, err := GetRedactorSpecFromURIs(redactorURIs)
+	if err != nil {
+		return nil, err
 	}
+	return spec.Redactors, nil
+}
 
-	return redactors, nil
+// GetRedactorSpecFromURIs combines redaction rules in URI order.
+func GetRedactorSpecFromURIs(redactorURIs []string) (troubleshootv1beta2.RedactorSpec, error) {
+	spec := troubleshootv1beta2.RedactorSpec{Redactors: []*troubleshootv1beta2.Redact{}}
+	for _, uri := range redactorURIs {
+		r, err := GetRedactorFromURI(uri)
+		if err != nil {
+			return troubleshootv1beta2.RedactorSpec{}, err
+		}
+		spec.AppendRules(r.Spec)
+	}
+	return spec, nil
 }
 
 func LoadSupportBundleSpec(arg string) ([]byte, error) {

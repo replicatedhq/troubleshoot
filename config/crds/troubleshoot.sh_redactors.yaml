@@ -39,6 +39,17 @@ spec:
           spec:
             description: RedactorSpec defines the desired state of Redactor
             properties:
+              builtinRedactors:
+                description: BuiltinRedactors configures the default redaction rules.
+                properties:
+                  excludeFiles:
+                    description: |-
+                      ExcludeFiles lists bundle-relative file globs to skip when applying built-in
+                      redactors. Matching custom redactors still run. Use only for reviewed data.
+                    items:
+                      type: string
+                    type: array
+                type: object
               redactors:
                 items:
                   properties:

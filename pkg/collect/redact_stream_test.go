@@ -179,7 +179,12 @@ func TestRedactResultArchive(t *testing.T) {
 	require.NoError(t, w.Close())
 	input := NewResult()
 	require.NoError(t, input.SaveResult(dir, "logs.tar", &archive))
-	require.NoError(t, RedactResult(dir, input, nil))
+	policy, err := redact.NewPolicy(troubleshootv1beta2.RedactorSpec{
+		BuiltinRedactors: &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: []string{"logs.tar", "app.log"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, RedactResultWithPolicy(dir, input, policy))
+	require.Empty(t, redact.GetRedactionList().SkippedBuiltinRedactors)
 	f, err := input.GetReader(dir, "logs.tar")
 	require.NoError(t, err)
 	defer f.Close()

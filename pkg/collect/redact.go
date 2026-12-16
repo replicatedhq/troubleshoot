@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,10 +132,12 @@ func redactionTargets(bundlePath string, input CollectorResult, hasFileSelectors
 }
 
 func RedactResult(bundlePath string, input CollectorResult, additionalRedactors []*troubleshootv1beta2.Redact) error {
-	hasFileSelectors := slices.ContainsFunc(additionalRedactors, func(redactor *troubleshootv1beta2.Redact) bool {
-		return redactor != nil && (redactor.FileSelector.File != "" || len(redactor.FileSelector.Files) > 0)
-	})
-	targets, err := redactionTargets(bundlePath, input, hasFileSelectors)
+	return RedactResultWithPolicy(bundlePath, input, redact.Policy{Custom: additionalRedactors})
+}
+
+// RedactResultWithPolicy redacts collected files using a validated bundle policy.
+func RedactResultWithPolicy(bundlePath string, input CollectorResult, policy redact.Policy) error {
+	targets, err := redactionTargets(bundlePath, input, policy.HasFileSelectors())
 	if err != nil {
 		return err
 	}
@@ -154,6 +155,21 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 		go func() {
 			defer wg.Done()
 			defer func() { <-limitCh }()
+
+			isArchive := filepath.Ext(file) == ".tar" || filepath.Ext(file) == ".tgz" || strings.HasSuffix(file, ".tar.gz")
+			var rules redact.FileRedactor
+			if !isArchive {
+				var err error
+				rules, err = policy.ForFile(file, target.aliases)
+				if err != nil {
+					errorCh <- errors.Wrap(err, "failed to redact io stream")
+					return
+				}
+				// In-memory data destined for disk still needs to be written.
+				if rules.Empty() && (target.data == nil || bundlePath == "") {
+					return
+				}
+			}
 
 			var reader io.Reader
 			var readerCloseFn func() error
@@ -189,7 +205,7 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 
 			// If the file is .tar, .tgz or .tar.gz, it must not be redacted. Instead it is
 			// decompressed and each file inside the tar redacted and compressed back into the archive.
-			if filepath.Ext(file) == ".tar" || filepath.Ext(file) == ".tgz" || strings.HasSuffix(file, ".tar.gz") {
+			if isArchive {
 				tmpDir, err := os.MkdirTemp("", "troubleshoot-subresult-")
 				if err != nil {
 					errorCh <- errors.Wrap(err, "failed to create temp dir")
@@ -211,7 +227,9 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 				}
 				readerCloseFn = nil
 
-				err = RedactResult(tmpDir, subResult, additionalRedactors)
+				// Archive members have their own namespace. A bundle-relative
+				// exclusion must not disable built-ins on a same-named member.
+				err = RedactResult(tmpDir, subResult, policy.Custom)
 				if err != nil {
 					errorCh <- errors.Wrap(err, "failed to redact file")
 					return
@@ -230,12 +248,7 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 				return
 			}
 
-			redacted, err := redact.RedactWithAliases(reader, file, target.aliases, additionalRedactors)
-			if err != nil {
-				errorCh <- errors.Wrap(err, "failed to redact io stream")
-				return
-			}
-
+			redacted := rules.Redact(reader)
 			if bundlePath == "" {
 				data, err := io.ReadAll(redacted)
 				if err != nil {
@@ -249,7 +262,7 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 				return
 			}
 
-			err = replaceFile(filepath.Join(bundlePath, file), redacted, func() error {
+			err := replaceFile(filepath.Join(bundlePath, file), redacted, func() error {
 				closeReader := readerCloseFn
 				readerCloseFn = nil
 				return closeReader()

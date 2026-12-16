@@ -44,48 +44,14 @@ const (
 	defaultTimeout   = 30
 )
 
-func runHostCollectors(ctx context.Context, hostCollectors []*troubleshootv1beta2.HostCollect, additionalRedactors *troubleshootv1beta2.Redactor, bundlePath string, opts SupportBundleCreateOpts) (collect.CollectorResult, error) {
-
-	var err error
-	var collectResult map[string][]byte
-
+func runHostCollectors(ctx context.Context, hostCollectors []*troubleshootv1beta2.HostCollect, bundlePath string, opts SupportBundleCreateOpts) (collect.CollectorResult, error) {
 	if opts.RunHostCollectorsInPod {
-		collectResult, err = runRemoteHostCollectors(ctx, hostCollectors, bundlePath, opts)
-		if err != nil {
-			return collectResult, err
-		}
-	} else {
-		collectResult = runLocalHostCollectors(ctx, hostCollectors, bundlePath, opts)
+		return runRemoteHostCollectors(ctx, hostCollectors, bundlePath, opts)
 	}
-
-	// redact result if any
-	globalRedactors := []*troubleshootv1beta2.Redact{}
-	if additionalRedactors != nil {
-		globalRedactors = additionalRedactors.Spec.Redactors
-	}
-
-	if opts.Redact {
-		// Enable tokenization if requested (safer than environment variables)
-		if opts.Tokenize {
-			redact.EnableTokenization()
-			defer redact.DisableTokenization() // Always cleanup, even on error
-		}
-
-		_, span := otel.Tracer(constants.LIB_TRACER_NAME).Start(ctx, "Host collectors")
-		span.SetAttributes(attribute.String("type", "Redactors"))
-		err := collect.RedactResult(bundlePath, collectResult, globalRedactors)
-		if err != nil {
-			err = errors.Wrap(err, "failed to redact host collector results")
-			span.SetStatus(codes.Error, err.Error())
-			return collectResult, err
-		}
-		span.End()
-	}
-
-	return collectResult, nil
+	return runLocalHostCollectors(ctx, hostCollectors, bundlePath, opts), nil
 }
 
-func runCollectors(ctx context.Context, collectors []*troubleshootv1beta2.Collect, additionalRedactors *troubleshootv1beta2.Redactor, bundlePath string, opts SupportBundleCreateOpts) (collect.CollectorResult, error) {
+func runCollectors(ctx context.Context, collectors []*troubleshootv1beta2.Collect, bundlePath string, opts SupportBundleCreateOpts) (collect.CollectorResult, error) {
 	var allCollectors []collect.Collector
 	var foundForbidden bool
 
@@ -232,34 +198,22 @@ func runCollectors(ctx context.Context, collectors []*troubleshootv1beta2.Collec
 	// Write skipped collectors manifest to the bundle so users can see what was missed
 	collect.WriteSkippedCollectors(skippedCollectors, allCollectedData, bundlePath)
 
-	collectResult := allCollectedData
+	return allCollectedData, nil
+}
 
-	globalRedactors := []*troubleshootv1beta2.Redact{}
-	if additionalRedactors != nil {
-		globalRedactors = additionalRedactors.Spec.Redactors
+func redactCollectorResults(ctx context.Context, bundlePath string, result collect.CollectorResult, policy redact.Policy, tokenize bool) error {
+	if tokenize {
+		redact.EnableTokenization()
+		defer redact.DisableTokenization()
 	}
-
-	if opts.Redact {
-		// Enable tokenization if requested (safer than environment variables)
-		if opts.Tokenize {
-			redact.EnableTokenization()
-			defer redact.DisableTokenization() // Always cleanup, even on error
-		}
-
-		// TODO: Should we record how long each redactor takes?
-		_, span := otel.Tracer(constants.LIB_TRACER_NAME).Start(ctx, "In-cluster collectors")
-		span.SetAttributes(attribute.String("type", "Redactors"))
-		err := collect.RedactResult(bundlePath, collectResult, globalRedactors)
-		if err != nil {
-			err := errors.Wrap(err, "failed to redact in cluster collector results")
-			span.SetStatus(codes.Error, err.Error())
-			span.End()
-			return collectResult, err
-		}
-		span.End()
+	_, span := otel.Tracer(constants.LIB_TRACER_NAME).Start(ctx, "Redact collector results")
+	defer span.End()
+	span.SetAttributes(attribute.String("type", "Redactors"))
+	err := collect.RedactResultWithPolicy(bundlePath, result, policy)
+	if err != nil {
+		span.SetStatus(codes.Error, err.Error())
 	}
-
-	return collectResult, nil
+	return err
 }
 
 // bundleDirPath returns the directory inside tmpDir that holds the bundle

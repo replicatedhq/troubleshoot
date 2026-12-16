@@ -22,8 +22,27 @@ import (
 
 // RedactorSpec defines the desired state of Redactor
 type RedactorSpec struct {
-	Redactors []*Redact `json:"redactors,omitempty"`
-	Uri       string    `json:"uri,omitempty" yaml:"uri,omitempty"`
+	Redactors        []*Redact         `json:"redactors,omitempty"`
+	BuiltinRedactors *BuiltinRedactors `json:"builtinRedactors,omitempty" yaml:"builtinRedactors,omitempty"`
+	Uri              string            `json:"uri,omitempty" yaml:"uri,omitempty"`
+}
+
+// BuiltinRedactors configures the default redaction rules.
+type BuiltinRedactors struct {
+	// ExcludeFiles lists bundle-relative file globs to skip when applying built-in
+	// redactors. Matching custom redactors still run. Use only for reviewed data.
+	ExcludeFiles []string `json:"excludeFiles,omitempty" yaml:"excludeFiles,omitempty"`
+}
+
+// AppendRules combines the rules from multiple Redactor documents in input order.
+func (s *RedactorSpec) AppendRules(other RedactorSpec) {
+	s.Redactors = append(s.Redactors, other.Redactors...)
+	if other.BuiltinRedactors != nil && len(other.BuiltinRedactors.ExcludeFiles) > 0 {
+		if s.BuiltinRedactors == nil {
+			s.BuiltinRedactors = &BuiltinRedactors{}
+		}
+		s.BuiltinRedactors.ExcludeFiles = append(s.BuiltinRedactors.ExcludeFiles, other.BuiltinRedactors.ExcludeFiles...)
+	}
 }
 
 // RedactorStatus defines the observed state of Redactor

@@ -45,6 +45,17 @@ For more details on creating the custom resource files that drive support-bundle
 
 And see our other tool [sbctl](https://github.com/replicatedhq/sbctl) that makes it easier to interact with support bundles using `kubectl` commands you already know
 
+### Skip built-in redaction for reviewed files
+
+By default, built-in redactors run on every collected file. If you have verified that a file can be shared safely without those rules, list its bundle-relative path or glob in `spec.builtinRedactors.excludeFiles`. Matching custom rules still run. A file with no matching custom rules is left untouched.
+
+The [example Redactor](examples/redact/builtin-exclusions.yaml) skips built-ins for `myapp/loki-export/*.log` and masks customer IDs in those logs. To try it with your collector spec, run `kubectl support-bundle ./support-bundle.yaml --redactors ./examples/redact/builtin-exclusions.yaml`. Inspect the resulting files before sharing the bundle.
+
+- Use `/` as the path separator. As with `fileSelector`, `*` matches one path component and `**` can cross directories.
+- Exclusions from explicitly supplied Redactor specs are combined. Specs discovered by cluster label can add custom rules but cannot disable built-ins.
+- For symlinked files, every name must match an exclusion. Built-in rules still run inside nested archives.
+- The redaction report lists skipped paths under `skippedBuiltinRedactors`. The field is omitted when no files skipped built-ins.
+
 # Community
 
 For questions about using Troubleshoot, how to contribute and engaging with the project in any other way, please refer to the following resources and channels.

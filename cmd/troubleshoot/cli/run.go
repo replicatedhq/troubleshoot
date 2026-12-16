@@ -87,7 +87,7 @@ func runTroubleshoot(v *viper.Viper, args []string) error {
 			SupportBundlesV1Beta2: []troubleshootv1beta2.SupportBundle{*mainBundle},
 		}
 		// If we have redactors, add them to the temp kinds object
-		if len(additionalRedactors.Spec.Redactors) > 0 {
+		if len(additionalRedactors.Spec.Redactors) > 0 || additionalRedactors.Spec.BuiltinRedactors != nil {
 			k.RedactorsV1Beta2 = []troubleshootv1beta2.Redactor{*additionalRedactors}
 		}
 
@@ -479,7 +479,7 @@ func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) 
 		},
 	}
 	for _, r := range kinds.RedactorsV1Beta2 {
-		additionalRedactors.Spec.Redactors = util.Append(additionalRedactors.Spec.Redactors, r.Spec.Redactors)
+		additionalRedactors.Spec.AppendRules(r.Spec)
 	}
 
 	// dedupe specs

@@ -5,6 +5,7 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 
 	"github.com/gobwas/glob"
@@ -84,8 +85,10 @@ type Redactor interface {
 
 // Redactions are indexed both by the file affected and by the name of the redactor
 type RedactionList struct {
-	ByRedactor map[string][]Redaction `json:"byRedactor" yaml:"byRedactor"`
-	ByFile     map[string][]Redaction `json:"byFile" yaml:"byFile"`
+	// SkippedBuiltinRedactors lists bundle paths where only custom rules ran.
+	SkippedBuiltinRedactors []string               `json:"skippedBuiltinRedactors,omitempty" yaml:"skippedBuiltinRedactors,omitempty"`
+	ByRedactor              map[string][]Redaction `json:"byRedactor" yaml:"byRedactor"`
+	ByFile                  map[string][]Redaction `json:"byFile" yaml:"byFile"`
 }
 
 type Redaction struct {
@@ -111,35 +114,120 @@ func Redact(input io.Reader, path string, additionalRedactors []*troubleshootv1b
 // RedactWithAliases applies each matching rule once, using the original path
 // for reporting even when a file selector matches one of its aliases.
 func RedactWithAliases(input io.Reader, path string, aliases []string, additionalRedactors []*troubleshootv1beta2.Redact) (io.Reader, error) {
-	redactors, err := getRedactors(path, aliases...)
+	policy := Policy{Custom: additionalRedactors}
+	file, err := policy.ForFile(path, aliases)
 	if err != nil {
 		return nil, err
 	}
+	return file.Redact(input), nil
+}
 
-	builtRedactors, err := buildAdditionalRedactors(path, additionalRedactors, aliases...)
-	if err != nil {
-		return nil, errors.Wrap(err, "build custom redactors")
+// Policy combines the custom redactors and compiled built-in exclusions for a bundle.
+type Policy struct {
+	Custom     []*troubleshootv1beta2.Redact
+	exclusions []glob.Glob
+}
+
+// NewPolicy validates all exclusions before collection begins.
+func NewPolicy(spec troubleshootv1beta2.RedactorSpec) (Policy, error) {
+	p := Policy{Custom: spec.Redactors}
+	if spec.BuiltinRedactors != nil {
+		for i, pattern := range spec.BuiltinRedactors.ExcludeFiles {
+			g, err := glob.Compile(pattern, '/')
+			if err != nil {
+				return Policy{}, errors.Wrapf(err, "invalid builtinRedactors.excludeFiles[%d] glob %q", i, pattern)
+			}
+			p.exclusions = append(p.exclusions, g)
+		}
 	}
-	redactors = append(redactors, builtRedactors...)
+	return p, nil
+}
 
+// HasFileSelectors indicates whether all paths to a file must be known.
+func (p Policy) HasFileSelectors() bool {
+	return len(p.exclusions) > 0 || slices.ContainsFunc(p.Custom, func(r *troubleshootv1beta2.Redact) bool {
+		return r != nil && (r.FileSelector.File != "" || len(r.FileSelector.Files) > 0)
+	})
+}
+
+func (p Policy) excluded(path string) bool {
+	if len(p.exclusions) == 0 || !filepath.IsLocal(path) {
+		return false
+	}
+	// Match the same path as custom selectors. Do not broaden an exclusion
+	// by cleaning a path whose components the selector would not recognize.
+	name := filepath.ToSlash(path)
+	if name != filepath.ToSlash(filepath.Clean(path)) {
+		return false
+	}
+	return slices.ContainsFunc(p.exclusions, func(g glob.Glob) bool { return g.Match(name) })
+}
+
+// FileRedactor holds the ordered rules selected for one file.
+type FileRedactor struct {
+	path  string
+	rules []Redactor
+}
+
+// ForFile applies custom selectors to any name, but skips built-ins only when
+// every name of the shared file is excluded.
+func (p Policy) ForFile(path string, aliases []string) (FileRedactor, error) {
+	skip := p.excluded(path)
+	for _, alias := range aliases {
+		skip = skip && p.excluded(alias)
+	}
+
+	var rules []Redactor
+	var err error
+	if !skip {
+		rules, err = getRedactors(path, aliases...)
+		if err != nil {
+			return FileRedactor{}, err
+		}
+	}
+	custom, err := buildAdditionalRedactors(path, p.Custom, aliases...)
+	if err != nil {
+		return FileRedactor{}, errors.Wrap(err, "build custom redactors")
+	}
+	if skip {
+		redactionListMut.Lock()
+		allRedactions.SkippedBuiltinRedactors = append(allRedactions.SkippedBuiltinRedactors, filepath.ToSlash(path))
+		for _, alias := range aliases {
+			allRedactions.SkippedBuiltinRedactors = append(allRedactions.SkippedBuiltinRedactors, filepath.ToSlash(alias))
+		}
+		redactionListMut.Unlock()
+	}
+	return FileRedactor{path: path, rules: append(rules, custom...)}, nil
+}
+
+// Empty reports whether a file can be left in place without reading it.
+func (f FileRedactor) Empty() bool {
+	return len(f.rules) == 0
+}
+
+func (f FileRedactor) Redact(input io.Reader) io.Reader {
 	// Only document-level rules (e.g. YAML) break a run of line rules.
 	// Preserve their position relative to all built-in and custom rules.
 	var rules []lineRule
-	for _, r := range redactors {
+	for _, r := range f.rules {
 		if lr, ok := r.(lineRuleFactory); ok {
 			rules = append(rules, lr.newLineRule())
 			continue
 		}
-		input = r.Redact(newRedactingReader(input, rules...), path)
+		input = r.Redact(newRedactingReader(input, rules...), f.path)
 		rules = nil
 	}
-	return newRedactingReader(input, rules...), nil
+	return newRedactingReader(input, rules...)
 }
 
 func GetRedactionList() RedactionList {
 	redactionListMut.Lock()
 	defer redactionListMut.Unlock()
-	return allRedactions
+	report := allRedactions
+	report.SkippedBuiltinRedactors = slices.Clone(report.SkippedBuiltinRedactors)
+	slices.Sort(report.SkippedBuiltinRedactors)
+	report.SkippedBuiltinRedactors = slices.Compact(report.SkippedBuiltinRedactors)
+	return report
 }
 
 func ResetRedactionList() {
@@ -264,8 +352,6 @@ var credentialEnvNamePatterns = []struct {
 }
 
 func getRedactors(path string, aliases ...string) ([]Redactor, error) {
-	// TODO: Make this configurable
-
 	// (?i) makes it case insensitive
 	// groups named with `?P<mask>` will be masked
 	// groups named with `?P<drop>` will be removed (replaced with empty strings)

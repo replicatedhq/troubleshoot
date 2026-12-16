@@ -91,6 +91,15 @@ func CollectSupportBundleFromSpec(
 		return nil, errors.New("did not receive collector progress chan")
 	}
 
+	var policy redact.Policy
+	if opts.Redact && additionalRedactors != nil {
+		var err error
+		policy, err = redact.NewPolicy(additionalRedactors.Spec)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	tmpDir, err := os.MkdirTemp("", "supportbundle")
 	if err != nil {
 		return nil, errors.Wrap(err, "create temp dir")
@@ -145,7 +154,7 @@ func CollectSupportBundleFromSpec(
 
 	if spec.HostCollectors != nil {
 		// Run host collectors
-		hostFiles, err = runHostCollectors(ctx, spec.HostCollectors, additionalRedactors, bundlePath, opts)
+		hostFiles, err = runHostCollectors(ctx, spec.HostCollectors, bundlePath, opts)
 		if err != nil {
 			collectorsErrs = append(collectorsErrs, fmt.Sprintf("failed to run host collectors: %s", err))
 		}
@@ -153,7 +162,7 @@ func CollectSupportBundleFromSpec(
 
 	if spec.Collectors != nil {
 		// Run collectors
-		files, err = runCollectors(ctx, spec.Collectors, additionalRedactors, bundlePath, opts)
+		files, err = runCollectors(ctx, spec.Collectors, bundlePath, opts)
 		if err != nil {
 			collectorsErrs = append(collectorsErrs, fmt.Sprintf("failed to run collectors: %s", err))
 		}
@@ -173,6 +182,14 @@ func CollectSupportBundleFromSpec(
 			return nil, fmt.Errorf("failed to generate support bundle: %s", strings.Join(collectorsErrs, "\n"))
 		}
 		return nil, fmt.Errorf("failed to generate support bundle")
+	}
+
+	// Select rules after merging so all paths to a file are known. Unlike a
+	// collector failure, a redaction failure must prevent archiving and upload.
+	if opts.Redact {
+		if err := redactCollectorResults(ctx, bundlePath, result, policy, opts.Tokenize); err != nil {
+			return nil, errors.Wrap(err, "failed to redact collector results")
+		}
 	}
 
 	version, err := version.GetVersionFile()
@@ -275,12 +292,11 @@ func CollectSupportBundleFromURI(specURI string, redactorURIs []string, opts Sup
 		return nil, errors.Wrap(err, "could not bundle from URI")
 	}
 
-	redactors, err := GetRedactorsFromURIs(redactorURIs)
+	redactors, err := GetRedactorSpecFromURIs(redactorURIs)
 	if err != nil {
 		return nil, err
 	}
-	additionalRedactors := &troubleshootv1beta2.Redactor{}
-	additionalRedactors.Spec.Redactors = redactors
+	additionalRedactors := &troubleshootv1beta2.Redactor{Spec: redactors}
 
 	return CollectSupportBundleFromSpec(&supportBundle.Spec, additionalRedactors, opts)
 }

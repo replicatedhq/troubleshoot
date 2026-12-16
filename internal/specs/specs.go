@@ -245,6 +245,15 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 			}
 			fmt.Println(color.YellowString("failed to load specs from cluster: %v\n", err))
 		} else {
+			// Label discovery can span namespaces. A discovered spec can add
+			// protection, but only an explicitly supplied spec may reduce it.
+			for i := range clusterKinds.RedactorsV1Beta2 {
+				spec := &clusterKinds.RedactorsV1Beta2[i].Spec
+				if spec.BuiltinRedactors != nil && len(spec.BuiltinRedactors.ExcludeFiles) > 0 {
+					klog.Warning("Ignoring builtinRedactors.excludeFiles from a discovered Redactor. Pass the reviewed spec explicitly with --redactors to enable exclusions.")
+					spec.BuiltinRedactors = nil
+				}
+			}
 			kinds.Add(clusterKinds)
 		}
 	}

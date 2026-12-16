@@ -515,3 +515,36 @@ func TestParseMetadataFlag(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadSpecsMergesBuiltinExclusions(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	bundle := testutils.ServeFromFilePath(t, `
+apiVersion: troubleshoot.sh/v1beta2
+kind: SupportBundle
+spec:
+  collectors:
+    - clusterInfo: {}
+---
+apiVersion: troubleshoot.sh/v1beta2
+kind: Redactor
+spec:
+  builtinRedactors:
+    excludeFiles: ["exports/*.log"]
+`)
+	rules := testutils.ServeFromFilePath(t, `
+apiVersion: troubleshoot.sh/v1beta2
+kind: Redactor
+spec:
+  builtinRedactors:
+    excludeFiles: ["other.log"]
+  redactors:
+    - removals: {values: [clientID]}
+`)
+	viper.Set("redactors", []string{rules})
+	_, got, err := loadSpecs(context.Background(), []string{bundle}, testclient.NewSimpleClientset())
+	require.NoError(t, err)
+	require.NotNil(t, got.Spec.BuiltinRedactors)
+	require.ElementsMatch(t, []string{"exports/*.log", "other.log"}, got.Spec.BuiltinRedactors.ExcludeFiles)
+	require.Len(t, got.Spec.Redactors, 1)
+}

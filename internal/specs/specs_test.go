@@ -388,3 +388,37 @@ spec:
 		})
 	}
 }
+
+func TestBuiltinExclusionsRequireExplicitSpec(t *testing.T) {
+	const spec = `apiVersion: troubleshoot.sh/v1beta2
+kind: Redactor
+spec:
+  builtinRedactors:
+    excludeFiles: ["logs/*.log"]
+  redactors:
+    - removals: {values: [clientID]}
+`
+	client := testclient.NewSimpleClientset(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "rules", Namespace: "app",
+			Labels: map[string]string{"troubleshoot.sh/kind": "support-bundle"},
+		},
+		Data: map[string]string{"redactor-spec": spec},
+	})
+	vp := viper.New()
+	vp.Set("namespace", "app")
+	vp.Set("selector", []string{"troubleshoot.sh/kind=support-bundle"})
+	vp.Set("load-cluster-specs", true)
+	got, err := LoadFromCLIArgs(context.Background(), client, nil, vp)
+	require.NoError(t, err)
+	require.Len(t, got.RedactorsV1Beta2, 1)
+	require.Nil(t, got.RedactorsV1Beta2[0].Spec.BuiltinRedactors)
+	require.Len(t, got.RedactorsV1Beta2[0].Spec.Redactors, 1)
+
+	vp.Set("load-cluster-specs", false)
+	got, err = LoadFromCLIArgs(context.Background(), client, []string{"configmap/app/rules/redactor-spec"}, vp)
+	require.NoError(t, err)
+	require.Len(t, got.RedactorsV1Beta2, 1)
+	require.NotNil(t, got.RedactorsV1Beta2[0].Spec.BuiltinRedactors)
+	require.Equal(t, []string{"logs/*.log"}, got.RedactorsV1Beta2[0].Spec.BuiltinRedactors.ExcludeFiles)
+}

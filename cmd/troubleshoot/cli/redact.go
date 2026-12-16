@@ -8,6 +8,7 @@ import (
 	"github.com/pkg/errors"
 	analyzer "github.com/replicatedhq/troubleshoot/pkg/analyze"
 	"github.com/replicatedhq/troubleshoot/pkg/collect"
+	"github.com/replicatedhq/troubleshoot/pkg/redact"
 	"github.com/replicatedhq/troubleshoot/pkg/supportbundle"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -18,11 +19,10 @@ func Redact() *cobra.Command {
 		Use:   "redact [urls...]",
 		Args:  cobra.MinimumNArgs(1), // TODO
 		Short: "Redact information from a generated support bundle archive",
-		Long: `Redaction is the process of masking sensitive information from collected data in a support bundle.
-This is done using rules defined in the list of redactor manifests provided in the [urls...] command line
-argument. Default built in redactors will also be run, but these would have been run when the support
-bundle was generated. After redaction, the support bundle is archived once more. The resulting file will
-be stored in the current directory in the path provided by the --output flag.
+		Long: `Apply built-in rules and the custom rules in the supplied Redactor manifests.
+Use spec.builtinRedactors.excludeFiles only for reviewed files that can safely skip
+built-in rules. Matching custom rules still run. Redacting an existing bundle
+cannot restore previously masked values. Use --output to set the new archive path.
 
 The [urls...] argument is a list of either oci://.., http://.., https://.. or local paths to yaml files.
 
@@ -35,7 +35,11 @@ For more information on redactors visit https://troubleshoot.sh/docs/redact/
 			v := viper.GetViper()
 
 			// 1. Decode redactors from provided URLs
-			redactors, err := supportbundle.GetRedactorsFromURIs(args)
+			spec, err := supportbundle.GetRedactorSpecFromURIs(args)
+			if err != nil {
+				return err
+			}
+			policy, err := redact.NewPolicy(spec)
 			if err != nil {
 				return err
 			}
@@ -54,7 +58,7 @@ For more information on redactors visit https://troubleshoot.sh/docs/redact/
 			}
 
 			// 4. Perform redaction on the bundle
-			err = collect.RedactResult(bundleDir, collectorResult, redactors)
+			err = collect.RedactResultWithPolicy(bundleDir, collectorResult, policy)
 			if err != nil {
 				return errors.Wrap(err, "failed to redact support bundle")
 			}
