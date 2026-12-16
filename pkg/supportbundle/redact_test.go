@@ -49,7 +49,9 @@ spec:
 		{name: "separate URIs", redactors: []string{rules, exclusion}, excluded: true, want: "password=original; ***HIDDEN***\n"},
 		{name: "multi-document URI", redactors: []string{exclusion + "--- # custom rules\r\n" + rules}, excluded: true, want: "password=original; ***HIDDEN***\n"},
 		{name: "embedded", embedded: "---\n" + exclusion + "---\n" + rules, excluded: true, want: "password=original; ***HIDDEN***\n"},
+		{name: "unrelated document", embedded: "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: other}\n---\n" + rules, want: "password=***HIDDEN***; ***HIDDEN***\n"},
 		{name: "default", redactors: []string{rules}, want: "password=***HIDDEN***; ***HIDDEN***\n"},
+		{name: "unknown kind after exclusion", redactors: []string{exclusion + "---\napiVersion: troubleshoot.sh/v1beta2\nkind: Redactorr\n"}, wantErr: "failed to parse redactor from doc 2"},
 		{name: "invalid glob", redactors: []string{"apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  builtinRedactors: {excludeFiles: ['[']}"}, wantErr: "builtinRedactors.excludeFiles[0]"},
 		{name: "invalid custom rule", redactors: []string{exclusion + "---\napiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{removals: {regex: [{redactor: '['}]}}]"}, wantErr: "failed to redact collector results"},
 	} {

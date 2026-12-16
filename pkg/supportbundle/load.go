@@ -320,11 +320,18 @@ func ParseRedactorsFromDocs(docs []string) ([]*troubleshootv1beta2.Redact, error
 func parseRedactorDocuments(docs []string) (*troubleshootv1beta2.Redactor, error) {
 	var merged *troubleshootv1beta2.Redactor
 	for i, doc := range docs {
+		if strings.TrimSpace(doc) == "" {
+			continue
+		}
+		// Bundles may contain unrelated Kubernetes objects. Keep validation
+		// for every Troubleshoot document, including misspelled kinds.
 		var meta metav1.TypeMeta
 		if err := yaml.Unmarshal([]byte(doc), &meta); err != nil {
 			return nil, errors.Wrapf(err, "failed to parse document %d", i+1)
 		}
-		if meta.Kind != "Redactor" {
+		if meta.Kind != "Redactor" && meta.APIVersion != "" &&
+			!strings.HasPrefix(meta.APIVersion, "troubleshoot.sh/") &&
+			!strings.HasPrefix(meta.APIVersion, "troubleshoot.replicated.com/") {
 			continue
 		}
 		r, ok, err := toRedactGVK([]byte(doc))
@@ -332,7 +339,7 @@ func parseRedactorDocuments(docs []string) (*troubleshootv1beta2.Redactor, error
 			return nil, errors.Wrapf(err, "failed to parse redactor from doc %d", i+1)
 		}
 		if !ok {
-			return nil, errors.Errorf("invalid Redactor document %d", i+1)
+			continue
 		}
 		if merged == nil {
 			merged = r

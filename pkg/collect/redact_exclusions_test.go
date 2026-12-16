@@ -88,9 +88,7 @@ func TestBuiltinExclusionsRequireAllAliases(t *testing.T) {
 			dir := t.TempDir()
 			input := NewResult()
 			require.NoError(t, input.SaveResult(dir, "app.json", strings.NewReader("password=original; clientID")))
-			if err := input.SymLinkResult(dir, "app.yaml", "app.json"); err != nil {
-				t.Skipf("cannot create symlink: %v", err)
-			}
+			require.NoError(t, input.SymLinkResult(dir, "app.yaml", "app.json"))
 			policy, err := redact.NewPolicy(v1beta2.RedactorSpec{
 				BuiltinRedactors: &v1beta2.BuiltinRedactors{ExcludeFiles: tc.exclude},
 				Redactors: []*v1beta2.Redact{{
