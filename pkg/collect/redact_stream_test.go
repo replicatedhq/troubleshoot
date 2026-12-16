@@ -102,6 +102,40 @@ func TestReplaceFilePreservesOriginalOnFailure(t *testing.T) {
 	}
 }
 
+func TestRedactResultReadOnlyFile(t *testing.T) {
+	redact.ResetRedactionList()
+	t.Cleanup(redact.ResetRedactionList)
+	dir := t.TempDir()
+	input := NewResult()
+	require.NoError(t, input.SaveResult(dir, "app.log", strings.NewReader("password=original;")))
+	target := filepath.Join(dir, "app.log")
+	require.NoError(t, os.Chmod(target, 0444))
+
+	require.NoError(t, RedactResult(dir, input, nil))
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, "password=***HIDDEN***;", string(got))
+}
+
+func TestRetryReadOnlyRenameRestoresOriginalOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "app.log")
+	require.NoError(t, os.WriteFile(target, []byte("original"), 0444))
+	before, err := os.Lstat(target)
+	require.NoError(t, err)
+
+	// Exercise the Windows retry on every platform. A missing source forces
+	// the second rename to fail after the read-only attribute is cleared.
+	err = retryReadOnlyRename(filepath.Join(dir, "missing.tmp"), target, os.ErrPermission)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	after, err := os.Lstat(target)
+	require.NoError(t, err)
+	require.Equal(t, before.Mode(), after.Mode())
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(got))
+}
+
 func TestRedactResultOversizedLine(t *testing.T) {
 	dir := t.TempDir()
 	input := NewResult()
