@@ -1,0 +1,29 @@
+pkg/redact/redact.go
+  s_6be37557abb75d::t_32008605f32b61 146-148,292-294
+README.md
+  s_6be37557abb75d::t_32008605f32b61 56
+pkg/redact/yaml.go
+  s_6be37557abb75d::t_32008605f32b61 28,38-41
+pkg/collect/redact_exclusions_test.go
+  s_6be37557abb75d::t_21cd914b982443 128-157
+pkg/redact/yaml_test.go
+  s_6be37557abb75d::t_21cd914b982443 309-324
+pkg/collect/redact.go
+  s_6be37557abb75d::t_32008605f32b61 10,58-60,68,128,135-155,165,187-190,192
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1c2f6f10aaecbfe3f8e85ca4ae30f37a8b2d7bdb",
+  "prompts": {},
+  "sessions": {
+    "s_6be37557abb75d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27fe0-c0c1-77a0-8b92-708bb92c3b0a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
