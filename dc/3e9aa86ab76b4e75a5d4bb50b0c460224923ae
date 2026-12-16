@@ -1,0 +1,22 @@
+pkg/redact/line_reader_test.go
+  s_6be37557abb75d::t_2dcf2ef0b7c6e0 24-58
+pkg/redact/line_reader.go
+  s_6be37557abb75d::t_c2d025b2e18a27 5,23-36,41,101-102
+  s_6be37557abb75d::t_edf5af00ccc6fe 103
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dc3e9aa86ab76b4e75a5d4bb50b0c460224923ae",
+  "prompts": {},
+  "sessions": {
+    "s_6be37557abb75d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27fe0-c0c1-77a0-8b92-708bb92c3b0a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
