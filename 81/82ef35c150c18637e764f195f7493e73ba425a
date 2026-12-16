@@ -17,6 +17,7 @@ pkg/redact/redact.go
 pkg/collect/redact.go
   s_6be37557abb75d::t_173e6d7948e280 242
   s_6be37557abb75d::t_82835e6328b0b2 21-22,239-241,243-244,252-256,258,264-265
+  s_6be37557abb75d::t_f1df872bd8a931 245,247-248
 pkg/redact/line_reader.go
   s_6be37557abb75d::t_aab22feae6d6bd 26
   s_6be37557abb75d::t_385010e2e113f3 23,68-69,71-73,75-77,79-80,82-84,86-87,89
