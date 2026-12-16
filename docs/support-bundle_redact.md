@@ -4,10 +4,11 @@ Redact information from a generated support bundle archive
 
 ### Synopsis
 
-Apply built-in rules and the custom rules in the supplied Redactor manifests.
-Use spec.builtinRedactors.excludeFiles only for reviewed files that can safely skip
-built-in rules. Matching custom rules still run. Redacting an existing bundle
-cannot restore previously masked values. Use --output to set the new archive path.
+Redaction is the process of masking sensitive information from collected data in a support bundle.
+This is done using rules defined in the list of redactor manifests provided in the [urls...] command line
+argument. Default built in redactors will also be run, but these would have been run when the support
+bundle was generated. After redaction, the support bundle is archived once more. The resulting file will
+be stored in the current directory in the path provided by the --output flag.
 
 The [urls...] argument is a list of either oci://.., http://.., https://.. or local paths to yaml files.
 
