@@ -1,0 +1,21 @@
+cmd/troubleshoot/cli/redact.go
+  s_6be37557abb75d::t_87c28ce6102f47 22-26
+docs/support-bundle_redact.md
+  s_6be37557abb75d::t_87c28ce6102f47 7-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "586d4d0f064f322af754c0d8e72d52f73658dcbe",
+  "prompts": {},
+  "sessions": {
+    "s_6be37557abb75d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27fe0-c0c1-77a0-8b92-708bb92c3b0a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
