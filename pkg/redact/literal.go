@@ -26,12 +26,14 @@ func (r literalRedactor) Redact(input io.Reader, path string) io.Reader {
 
 func (r literalRedactor) newLineRule() lineRule {
 	return func(line *redactionLine) {
+		if !bytes.Contains(line.data, r.match) {
+			return
+		}
+
 		replacement := maskTextBytes
 		if tokenizer := GetGlobalTokenizer(); tokenizer.IsEnabled() {
 			replacement = []byte(tokenizer.TokenizeValueWithPath(string(r.match), r.redactName, r.filePath))
 		}
-		if bytes.Contains(line.data, r.match) {
-			line.replace(bytes.ReplaceAll(line.data, r.match, replacement), r.redactName, r.filePath, r.isDefault)
-		}
+		line.replace(bytes.ReplaceAll(line.data, r.match, replacement), r.redactName, r.filePath, r.isDefault)
 	}
 }
