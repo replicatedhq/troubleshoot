@@ -143,9 +143,9 @@ func NewPolicy(spec troubleshootv1beta2.RedactorSpec) (Policy, error) {
 	return p, nil
 }
 
-// HasFileSelectors indicates whether all paths to a file must be known.
-func (p Policy) HasFileSelectors() bool {
-	return len(p.exclusions) > 0 || slices.ContainsFunc(p.Custom, func(r *troubleshootv1beta2.Redact) bool {
+// HasCustomFileSelectors indicates whether unknown aliases could hide a custom match.
+func (p Policy) HasCustomFileSelectors() bool {
+	return slices.ContainsFunc(p.Custom, func(r *troubleshootv1beta2.Redact) bool {
 		return r != nil && (r.FileSelector.File != "" || len(r.FileSelector.Files) > 0)
 	})
 }
@@ -289,7 +289,9 @@ func buildAdditionalRedactors(path string, redacts []*troubleshootv1beta2.Redact
 		}
 
 		for j, yaml := range redact.Removals.YamlPath {
-			r := NewYamlRedactor(yaml, path, redactorName(i, j, redact.Name, "yaml"))
+			// The selector already matched. The concrete filename may itself
+			// contain glob metacharacters, so do not use it as another pattern.
+			r := NewYamlRedactor(yaml, "", redactorName(i, j, redact.Name, "yaml"))
 			additionalRedactors = append(additionalRedactors, r)
 		}
 	}

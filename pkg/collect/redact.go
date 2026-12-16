@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,8 +55,9 @@ func maxConcurrentRedactors() int {
 }
 
 type redactionTarget struct {
-	data    []byte
-	aliases []string
+	data         []byte
+	aliases      []string
+	keepBuiltins bool
 }
 
 // Group the names of each file before any worker can replace it. A selector
@@ -63,6 +65,7 @@ type redactionTarget struct {
 func redactionTargets(bundlePath string, input CollectorResult, hasFileSelectors bool) (map[string]redactionTarget, error) {
 	targets := make(map[string]redactionTarget, len(input))
 	var root string
+	linkedDirs := map[string]bool{}
 	for name, data := range input {
 		if data != nil {
 			target := targets[name]
@@ -122,11 +125,33 @@ func redactionTargets(bundlePath string, input CollectorResult, hasFileSelectors
 			if hasFileSelectors {
 				return nil, errors.Errorf("cannot apply file selectors with directory symlink %q (remove the symlink or use only global redactors)", name)
 			}
+			linkedDirs[file] = true
 			continue
 		}
 		target := targets[file]
 		target.aliases = append(target.aliases, name)
 		targets[file] = target
+	}
+	// The walk cannot enumerate aliases reached through directory symlinks.
+	// Keep built-ins for affected files, including links into or out of those
+	// directories. Unrelated files can still use exclusions.
+	if len(linkedDirs) > 0 {
+		underLink := func(name string) bool {
+			for dir := filepath.Dir(name); ; dir = filepath.Dir(dir) {
+				if linkedDirs[dir] {
+					return true
+				}
+				if dir == filepath.Dir(dir) {
+					return false
+				}
+			}
+		}
+		for file, target := range targets {
+			if underLink(file) || slices.ContainsFunc(target.aliases, underLink) {
+				target.keepBuiltins = true
+				targets[file] = target
+			}
+		}
 	}
 	return targets, nil
 }
@@ -137,7 +162,7 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 
 // RedactResultWithPolicy redacts collected files using a validated bundle policy.
 func RedactResultWithPolicy(bundlePath string, input CollectorResult, policy redact.Policy) error {
-	targets, err := redactionTargets(bundlePath, input, policy.HasFileSelectors())
+	targets, err := redactionTargets(bundlePath, input, policy.HasCustomFileSelectors())
 	if err != nil {
 		return err
 	}
@@ -159,8 +184,12 @@ func RedactResultWithPolicy(bundlePath string, input CollectorResult, policy red
 			isArchive := filepath.Ext(file) == ".tar" || filepath.Ext(file) == ".tgz" || strings.HasSuffix(file, ".tar.gz")
 			var rules redact.FileRedactor
 			if !isArchive {
+				filePolicy := policy
+				if target.keepBuiltins {
+					filePolicy = redact.Policy{Custom: policy.Custom}
+				}
 				var err error
-				rules, err = policy.ForFile(file, target.aliases)
+				rules, err = filePolicy.ForFile(file, target.aliases)
 				if err != nil {
 					errorCh <- errors.Wrap(err, "failed to redact io stream")
 					return

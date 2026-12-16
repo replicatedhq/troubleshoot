@@ -53,7 +53,7 @@ The [example Redactor](examples/redact/builtin-exclusions.yaml) skips built-ins 
 
 - Use `/` as the path separator. As with `fileSelector`, `*` matches one path component and `**` can cross directories.
 - Exclusions from explicitly supplied Redactor specs are combined. Specs discovered by cluster label can add custom rules but cannot disable built-ins.
-- For symlinked files, every name must match an exclusion. Built-in rules still run inside nested archives.
+- For symlinked files, every name must match an exclusion. Built-in rules still run on files reachable through directory symlinks and inside nested archives. As before, custom file selectors require a bundle without directory symlinks.
 - The redaction report lists skipped paths under `skippedBuiltinRedactors`. The field is omitted when no files skipped built-ins.
 
 # Community

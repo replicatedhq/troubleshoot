@@ -125,3 +125,33 @@ func TestBuiltinExclusionsKeepYAMLRulesOnLiteralPaths(t *testing.T) {
 	require.NoError(t, RedactResultWithPolicy("", input, policy))
 	require.Equal(t, "dsn: '***HIDDEN***'\n", string(input[file]))
 }
+
+func TestBuiltinExclusionsWithDirectorySymlink(t *testing.T) {
+	redact.ResetRedactionList()
+	t.Cleanup(redact.ResetRedactionList)
+	dir := t.TempDir()
+	input := NewResult()
+	for _, name := range []string{"logs/nested/app.log", "export.log", "other.log"} {
+		require.NoError(t, input.SaveResult(dir, name, strings.NewReader("password=original; clientID")))
+	}
+	require.NoError(t, os.Symlink("logs", filepath.Join(dir, "linked")))
+	require.NoError(t, os.Symlink("../other.log", filepath.Join(dir, "logs", "other.log")))
+	input, err := CollectorResultFromBundle(dir)
+	require.NoError(t, err)
+	policy, err := redact.NewPolicy(v1beta2.RedactorSpec{
+		BuiltinRedactors: &v1beta2.BuiltinRedactors{ExcludeFiles: []string{"logs/**", "*.log"}},
+		Redactors:        []*v1beta2.Redact{{Removals: v1beta2.Removals{Values: []string{"clientID"}}}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, RedactResultWithPolicy(dir, input, policy))
+	for name, want := range map[string]string{
+		"linked/nested/app.log": "password=***HIDDEN***; ***HIDDEN***",
+		"linked/other.log":      "password=***HIDDEN***; ***HIDDEN***",
+		"export.log":            "password=original; ***HIDDEN***",
+	} {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		require.Equal(t, want, string(got), name)
+	}
+	require.Equal(t, []string{"export.log"}, redact.GetRedactionList().SkippedBuiltinRedactors)
+}

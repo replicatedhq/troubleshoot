@@ -25,7 +25,7 @@ func NewYamlRedactor(yamlPath, filePath, name string) *YamlRedactor {
 }
 
 func (r *YamlRedactor) Redact(input io.Reader, path string) io.Reader {
-	if r.filePath != "" && r.filePath != path {
+	if r.filePath != "" {
 		match, err := filepath.Match(r.filePath, path)
 		if err != nil {
 			klog.Errorf("Failed to match %q and %q: %v", r.filePath, path, err)
@@ -35,7 +35,10 @@ func (r *YamlRedactor) Redact(input io.Reader, path string) io.Reader {
 			return input
 		}
 	}
-	return &yamlReader{input: input, rule: *r, path: path}
+	// Use the concrete path for tokenization, independently of the glob.
+	rule := *r
+	rule.filePath = path
+	return &yamlReader{input: input, rule: rule, path: path}
 }
 
 // YAML needs a whole document. Load it only on the first read so that a

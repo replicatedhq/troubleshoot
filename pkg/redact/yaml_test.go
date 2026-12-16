@@ -306,3 +306,19 @@ xyz:
 		})
 	}
 }
+
+func TestYamlRedactorMatchesGlobEvenWhenPathEqualsPattern(t *testing.T) {
+	ResetRedactionList()
+	t.Cleanup(ResetRedactionList)
+	const input = "id: sensitive\n"
+	rule := NewYamlRedactor("id", "my[abc].txt", "customer")
+	for _, tc := range []struct{ path, want string }{
+		{"my[abc].txt", input},
+		{"mya.txt", "id: '***HIDDEN***'\n"},
+	} {
+		got, err := ioutil.ReadAll(rule.Redact(strings.NewReader(input), tc.path))
+		require.NoError(t, err)
+		require.Equal(t, tc.want, string(got), tc.path)
+	}
+	require.NotContains(t, GetRedactionList().ByFile, "my[abc].txt")
+}
