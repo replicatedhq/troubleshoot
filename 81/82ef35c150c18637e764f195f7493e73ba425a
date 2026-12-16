@@ -1,0 +1,61 @@
+pkg/collect/redact_stream_test.go
+  s_6be37557abb75d::t_490e5c1c294f47 63-71,73-76
+  s_6be37557abb75d::t_bdd699815654ed 1-62,77-158
+  s_6be37557abb75d::t_94fb86cb55f197 72
+pkg/redact/multi_line_test.go
+  s_6be37557abb75d::t_75906b0773c0c2 119,147-151,153-155
+pkg/redact/redact_test.go
+  s_6be37557abb75d::t_5c3a721567e529 1734-1741,1754-1760
+pkg/collect/result.go
+  s_6be37557abb75d::t_2b67bfc15c3aff 5,191-196,224-226,229-231,239-242,245
+pkg/redact/redact.go
+  s_6be37557abb75d::t_179d698507f986 129,133-134,136
+  s_6be37557abb75d::t_aab22feae6d6bd 102-104,279-280,287-288,295-296,304-305,314-315,322-323,330-331,343-345,352-354,363-365,373-375,381-383,389-391,397-399,405-407,413-415,421-423,429-431,437-439,461-463,470-472,479-481,488-490,497-499,506-508,515-517,524-526,546-547,556-558
+  s_6be37557abb75d::t_eebbe55a22c5cb 21-22
+  s_6be37557abb75d::t_385010e2e113f3 125-127,130-132,647-650
+  s_6be37557abb75d::t_9d6ab9e8e12805 281,289,297,306,316,324,332,548
+pkg/collect/redact.go
+  s_6be37557abb75d::t_173e6d7948e280 242
+  s_6be37557abb75d::t_82835e6328b0b2 21-22,239-241,243-244,252-256,258,264-265
+pkg/redact/line_reader.go
+  s_6be37557abb75d::t_aab22feae6d6bd 26
+  s_6be37557abb75d::t_385010e2e113f3 23,68-69,71-73,75-77,79-80,82-84,86-87,89
+pkg/redact/yaml.go
+  s_6be37557abb75d::t_0258dbe42b5f4a 38-39,41-49,51-60,62-87
+pkg/redact/single_line.go
+  s_6be37557abb75d::t_aab22feae6d6bd 3,6,16,20,29-30
+  s_6be37557abb75d::t_179d698507f986 24
+  s_6be37557abb75d::t_385010e2e113f3 25,27-28,32
+pkg/redact/line_rules.go
+  s_6be37557abb75d::t_1c03878773ae71 1-15,17-25,49-51,53-55,57-93,98-131
+  s_6be37557abb75d::t_aab22feae6d6bd 26-48,52,56
+  s_6be37557abb75d::t_179d698507f986 16,94-97
+pkg/redact/line_rules_test.go
+  s_6be37557abb75d::t_179d698507f986 110,175,177
+  s_6be37557abb75d::t_0e5dc714d66009 52
+  s_6be37557abb75d::t_416a3960129ab5 138-161
+  s_6be37557abb75d::t_eaea405d9fbc9e 1-51,53-109,111-137,162-174,176,178-180
+pkg/redact/literal.go
+  s_6be37557abb75d::t_179d698507f986 24
+  s_6be37557abb75d::t_385010e2e113f3 25,27-34,36
+pkg/redact/multi_line.go
+  s_6be37557abb75d::t_385010e2e113f3 33-38,42
+  s_6be37557abb75d::t_179d698507f986 30
+  s_6be37557abb75d::t_aab22feae6d6bd 9-10,18,22,26,39,43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8182ef35c150c18637e764f195f7493e73ba425a",
+  "prompts": {},
+  "sessions": {
+    "s_6be37557abb75d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27fe0-c0c1-77a0-8b92-708bb92c3b0a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}

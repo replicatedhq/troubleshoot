@@ -1,0 +1,20 @@
+pkg/collect/redact_bench_test.go
+  s_6be37557abb75d::t_efdde6120a31a8 37,82-83,87-93
+  s_6be37557abb75d::t_e4053ab49e6cec 1-36,38-81,84-86,94-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e57b8faff9dae5276a3e885cefadfdb9712ef7f3",
+  "prompts": {},
+  "sessions": {
+    "s_6be37557abb75d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27fe0-c0c1-77a0-8b92-708bb92c3b0a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
