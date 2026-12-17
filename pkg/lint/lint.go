@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"strings"
@@ -95,41 +96,22 @@ func LintFiles(opts LintOptions) ([]LintResult, error) {
 			fileContent = rendered
 		}
 
-		// Split into YAML documents
-		docs := util.SplitYAML(fileContent)
-
-		// Pre-compute starting line number for each doc within the file (1-based)
-		docStarts := make([]int, len(docs))
-		runningStart := 1
-		for i, d := range docs {
-			docStarts[i] = runningStart
-			// Count lines in this doc
-			runningStart += util.EstimateNumberOfLines(d)
-			// Account for the '---' separator line between documents
-			if i < len(docs)-1 {
-				runningStart += 1
-			}
-		}
-
 		// Lint each document, in parallel
-		type docOutcome struct {
-			errs    []LintError
-			warns   []LintWarning
-			newDoc  string
-			changed bool
-		}
-		outcomes := make([]docOutcome, len(docs))
+		docs := util.YAMLDocuments(fileContent)
+		outcomes := make([]LintResult, len(docs))
+		fixed := make([]string, len(docs))
 		var wg sync.WaitGroup
 		wg.Add(len(docs))
-		for i := range docs {
-			i := i
+		lines := 0
+		for i, doc := range docs {
+			lines += util.CountYAMLLineBreaks(doc.Prefix)
+			lineOffset := lines
+			lines += util.CountYAMLLineBreaks(doc.Text)
 			go func() {
 				defer wg.Done()
-				// Compute lint result for this doc, optionally applying fixes in-memory
-				res, finalDoc, _ /*changed*/, _ := lintContentInMemory(docs[i], opts.Fix)
+				res, finalDoc, _, _ := lintContentInMemory(doc.Text, opts.Fix)
 
 				// Adjust line numbers to file coordinates
-				lineOffset := docStarts[i] - 1
 				for idx := range res.Errors {
 					if res.Errors[idx].Line > 0 {
 						res.Errors[idx].Line += lineOffset
@@ -141,13 +123,8 @@ func LintFiles(opts LintOptions) ([]LintResult, error) {
 					}
 				}
 
-				changed := finalDoc != docs[i]
-				outcomes[i] = docOutcome{
-					errs:    res.Errors,
-					warns:   res.Warnings,
-					newDoc:  finalDoc,
-					changed: changed,
-				}
+				outcomes[i] = res
+				fixed[i] = finalDoc
 			}()
 		}
 		wg.Wait()
@@ -155,17 +132,12 @@ func LintFiles(opts LintOptions) ([]LintResult, error) {
 		// Assemble per-file result
 		fileResult := LintResult{FilePath: filePath}
 		writeNeeded := false
-		newDocs := make([]string, len(docs))
 		for i, oc := range outcomes {
-			fileResult.Errors = append(fileResult.Errors, oc.errs...)
-			fileResult.Warnings = append(fileResult.Warnings, oc.warns...)
-			if oc.changed {
+			fileResult.Errors = append(fileResult.Errors, oc.Errors...)
+			fileResult.Warnings = append(fileResult.Warnings, oc.Warnings...)
+			if fixed[i] != "" && fixed[i] != docs[i].Text {
+				docs[i].Text = fixed[i]
 				writeNeeded = true
-			}
-			if oc.newDoc == "" {
-				newDocs[i] = docs[i]
-			} else {
-				newDocs[i] = oc.newDoc
 			}
 		}
 
@@ -181,9 +153,12 @@ func LintFiles(opts LintOptions) ([]LintResult, error) {
 		}
 
 		if writeNeeded {
-			// Reassemble with the same delimiter used by util.SplitYAML
-			updated := strings.Join(newDocs, "\n---\n")
-			if writeErr := os.WriteFile(filePath, []byte(updated), 0644); writeErr != nil {
+			var updated bytes.Buffer
+			for _, doc := range docs {
+				updated.WriteString(doc.Prefix)
+				updated.WriteString(doc.Text)
+			}
+			if writeErr := os.WriteFile(filePath, updated.Bytes(), 0644); writeErr != nil {
 				return nil, errors.Wrapf(writeErr, "failed to write fixed content to %s", filePath)
 			}
 		}

@@ -10,12 +10,15 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/replicatedhq/troubleshoot/internal/testutils"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/loader"
+	"github.com/replicatedhq/troubleshoot/pkg/types"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -229,6 +232,75 @@ spec:
 	require.Len(t, specs.HostCollectorsV1Beta2, 1)
 }
 
+func TestOverlappingRedactorSources(t *testing.T) {
+	const bundle = "apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle\n"
+	const rules = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{name: embedded}]"
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, bundle+"---\n"+rules+"\n  builtinRedactors: {excludeFiles: ['logs/*.log']}")
+	}))
+	defer server.Close()
+	extra := testutils.ServeFromFilePath(t, strings.Replace(rules, "embedded", "extra", 1))
+	vp := viper.New()
+	vp.Set("redactors", []string{server.URL, extra, extra})
+	kinds, err := LoadFromCLIArgs(t.Context(), nil, []string{server.URL}, vp)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, requests.Load())
+	require.Len(t, kinds.SupportBundlesV1Beta2, 1)
+	merged, err := kinds.MergedRedactor()
+	require.NoError(t, err)
+	require.NotNil(t, merged)
+	require.Equal(t, []*troubleshootv1beta2.Redact{{Name: "extra"}, {Name: "embedded"}}, merged.Spec.Redactors)
+	require.Equal(t, &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: []string{"logs/*.log"}}, merged.Spec.BuiltinRedactors)
+
+	for _, doc := range []string{bundle, ""} {
+		path := testutils.ServeFromFilePath(t, doc)
+		vp.Set("redactors", []string{path})
+		_, err := LoadFromCLIArgs(t.Context(), nil, []string{server.URL, path}, vp)
+		require.ErrorIs(t, err, loader.ErrInvalidRedactor)
+	}
+}
+
+func TestRedactorHTTPStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec: {builtinRedactors: {excludeFiles: ['**']}}")
+	}))
+	defer server.Close()
+	source := server.URL + "/rules?token=private"
+	vp := viper.New()
+	vp.Set("redactors", []string{source})
+	_, err := LoadFromCLIArgs(t.Context(), nil, nil, vp)
+	require.ErrorContains(t, err, "503")
+	require.NotContains(t, err.Error(), "private")
+
+	// Optional URL inputs may be skipped, but their error bodies must never supply rules.
+	got, err := LoadFromCLIArgs(t.Context(), nil, []string{source}, viper.New())
+	require.NoError(t, err)
+	require.Empty(t, got.RedactorsV1Beta2)
+}
+
+func TestRedactorDownloadError(t *testing.T) {
+	const source = "https://user:password@rules.example.com/private/rules?token=secret"
+	vp := viper.New()
+	vp.Set("redactors", []string{source})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for _, args := range [][]string{nil, {source}} {
+		_, err := LoadFromCLIArgs(ctx, nil, args, vp)
+		require.ErrorIs(t, err, context.Canceled)
+		var exitErr *types.ExitCodeError
+		require.ErrorAs(t, err, &exitErr)
+		require.Equal(t, constants.EXIT_CODE_CATCH_ALL, exitErr.ExitStatus())
+		require.ErrorContains(t, err, "rules.example.com")
+		require.NotContains(t, err.Error(), "private")
+		require.NotContains(t, err.Error(), "password")
+		require.NotContains(t, err.Error(), "secret")
+	}
+}
+
 func TestLoadFromMultipleURIs(t *testing.T) {
 	server1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`apiVersion: troubleshoot.sh/v1beta2
@@ -254,7 +326,8 @@ spec:
 	os.Stdout = w
 
 	client := testclient.NewSimpleClientset()
-	specs, err := LoadFromCLIArgs(context.Background(), client, []string{server1.URL, server2.URL}, viper.New())
+	local := testutils.ServeFromFilePath(t, "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec: {redactors: [{removals: {values: [clientID]}}]}")
+	specs, err := LoadFromCLIArgs(context.Background(), client, []string{local, server1.URL, server2.URL}, viper.New())
 
 	// Restore stdout
 	w.Close()
@@ -266,6 +339,7 @@ spec:
 
 	require.NoError(t, err)
 	require.Len(t, specs.HostCollectorsV1Beta2, 1)
+	require.Len(t, specs.RedactorsV1Beta2, 1, "URL inputs must not replay earlier files")
 	assert.Contains(t, output, "failed to download spec from URI")
 }
 
@@ -387,4 +461,65 @@ spec:
 			require.Equal(t, "later", combined.PreflightDocuments[2].V1Beta2.Name)
 		})
 	}
+}
+
+func TestUnkeyedRedactorSources(t *testing.T) {
+	const rules = `apiVersion: troubleshoot.sh/v1beta2
+kind: Redactor
+spec:
+  redactors: [{removals: {values: [clientID]}}]
+`
+	for _, arg := range []string{"configmap/app/rules", "secret/app/rules"} {
+		t.Run(arg, func(t *testing.T) {
+			meta := metav1.ObjectMeta{Name: "rules", Namespace: "app"}
+			cm := &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"custom.yaml": rules, "template": "{{ .Release.Redactor }}"}}
+			secret := &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"custom.yaml": []byte(rules), "password": []byte("@troubleshoot.sh"), "binary": {0xff}}}
+			vp := viper.New()
+			vp.Set("redactors", []string{arg})
+			kinds, err := LoadFromCLIArgs(context.Background(), testclient.NewSimpleClientset(cm, secret), nil, vp)
+			require.NoError(t, err)
+			require.Len(t, kinds.RedactorsV1Beta2, 1)
+
+			const broken = rules + "  builtinRedactors: [clientID\n"
+			cm.Data["more.yaml"] = broken
+			secret.Data["more.yaml"] = []byte(broken)
+			_, err = LoadFromCLIArgs(context.Background(), testclient.NewSimpleClientset(cm, secret), nil, vp)
+			require.ErrorIs(t, err, loader.ErrInvalidRedactor)
+			require.NotContains(t, err.Error(), "clientID")
+		})
+	}
+}
+
+func TestBuiltinExclusionsRequireExplicitSpec(t *testing.T) {
+	const spec = `apiVersion: troubleshoot.sh/v1beta2
+kind: Redactor
+spec:
+  builtinRedactors:
+    excludeFiles: ["logs/*.log"]
+  redactors:
+    - removals: {values: [clientID]}
+`
+	client := testclient.NewSimpleClientset(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "rules", Namespace: "app",
+			Labels: map[string]string{"troubleshoot.sh/kind": "support-bundle"},
+		},
+		Data: map[string]string{"redactor-spec": spec},
+	})
+	vp := viper.New()
+	vp.Set("namespace", "app")
+	vp.Set("selector", []string{"troubleshoot.sh/kind=support-bundle"})
+	vp.Set("load-cluster-specs", true)
+	got, err := LoadFromCLIArgs(context.Background(), client, nil, vp)
+	require.NoError(t, err)
+	require.Len(t, got.RedactorsV1Beta2, 1)
+	require.Nil(t, got.RedactorsV1Beta2[0].Spec.BuiltinRedactors)
+	require.Len(t, got.RedactorsV1Beta2[0].Spec.Redactors, 1)
+
+	vp.Set("load-cluster-specs", false)
+	got, err = LoadFromCLIArgs(context.Background(), client, []string{"configmap/app/rules/redactor-spec"}, vp)
+	require.NoError(t, err)
+	require.Len(t, got.RedactorsV1Beta2, 1)
+	require.NotNil(t, got.RedactorsV1Beta2[0].Spec.BuiltinRedactors)
+	require.Equal(t, []string{"logs/*.log"}, got.RedactorsV1Beta2[0].Spec.BuiltinRedactors.ExcludeFiles)
 }

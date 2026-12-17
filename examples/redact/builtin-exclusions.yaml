@@ -1,0 +1,17 @@
+apiVersion: troubleshoot.sh/v1beta2
+kind: Redactor
+metadata:
+  name: reviewed-log-exports
+spec:
+  # Use only for logs reviewed for sensitive information.
+  builtinRedactors:
+    excludeFiles:
+      - myapp/loki-export/*.log
+  # This rule still masks matching values in the excluded logs.
+  redactors:
+    - name: customer-id
+      fileSelector:
+        file: myapp/loki-export/*.log
+      removals:
+        regex:
+          - redactor: 'customer_id=(?P<mask>[a-zA-Z0-9-]+)'

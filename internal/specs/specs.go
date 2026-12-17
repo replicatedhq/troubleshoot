@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,15 +89,30 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 		ctx = context.Background()
 	}
 
-	allURLSpecs := loader.NewTroubleshootKinds()
-	rawSpecs := []string{}
+	kinds := loader.NewTroubleshootKinds()
+	downloads := loader.NewTroubleshootKinds()
 	loadOptions := loader.LoadOptions{
-		Client:         client,
-		Namespace:      vp.GetString("namespace"),
-		PreflightsOnly: preflightsOnly,
+		Client:          client,
+		Namespace:       vp.GetString("namespace"),
+		PreflightsOnly:  preflightsOnly,
+		StrictRedactors: !preflightsOnly,
 	}
 
-	for _, v := range args {
+	sources := slices.Clone(args)
+	var redactors []string
+	if !preflightsOnly {
+		redactors = vp.GetStringSlice("redactors")
+		for _, uri := range redactors {
+			if !slices.Contains(sources, uri) {
+				sources = append(sources, uri)
+			}
+		}
+	}
+	for i, v := range sources {
+		redactorIndex := slices.Index(redactors, v)
+		requestedRedactor := redactorIndex >= 0
+		var downloadHost string
+		var rawSpecs []string
 		if strings.HasPrefix(v, "secret/") {
 			// format secret/namespace-name/secret-name[/data-key]
 			pathParts := strings.Split(v, "/")
@@ -185,59 +201,71 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 				if !util.IsURL(v) {
 					return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, fmt.Errorf("%s is not a URL and was not found", v))
 				}
-
-				parsedURL, err := url.ParseRequestURI(v)
-				if err != nil {
-					return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
-				}
-
-				var rawURLSpec string
 				headers := map[string]string{}
 
-				if parsedURL.Host == "kots.io" {
+				if u.Host == "kots.io" {
 					headers["User-Agent"] = "Replicated_Troubleshoot/v1beta1"
 				}
-				rawURLSpec, err = downloadFromHttpURL(ctx, v, headers)
+				rawURLSpec, err := downloadFromHttpURL(ctx, v, headers)
 				if err != nil {
-					fmt.Println(color.YellowString("failed to download spec from URI %q: %v\n", v, err))
+					if requestedRedactor {
+						return nil, RedactorDownloadError(u.Host, err)
+					}
+					fmt.Println(color.YellowString("failed to download spec from URI %q: %s\n", u.Host, downloadErrorReason(err)))
 					continue
 				}
-				if preflightsOnly {
-					// A URL is an input in its own right. Keep it in argument
-					// order alongside files and stdin when combining preflights.
-					rawSpecs = append(rawSpecs, rawURLSpec)
-					continue
-				}
-
-				// load URL spec first to remove URI key from the spec
-				urlLoadOptions := loadOptions
-				urlLoadOptions.RawSpec = rawURLSpec
-				urlSpec, err := loader.LoadSpecs(ctx, urlLoadOptions)
-				if err != nil {
-					fmt.Println(color.YellowString("failed to load spec from URI %q: %v\n", v, err))
-					continue
-				}
-				// remove URI key from the spec if any
-				for i := range urlSpec.SupportBundlesV1Beta2 {
-					urlSpec.SupportBundlesV1Beta2[i].Spec.Uri = ""
-				}
-
-				allURLSpecs.Add(urlSpec)
-
+				rawSpecs = append(rawSpecs, rawURLSpec)
+				downloadHost = u.Host
 			}
+		}
+		if preflightsOnly {
+			// Preflights use one batch to preserve their order and partial errors.
+			loadOptions.RawSpecs = append(loadOptions.RawSpecs, rawSpecs...)
+			continue
+		}
+		// Parse a shared input only once. A redactor-only source must
+		// never contribute collectors or resolve unrelated references.
+		var source *loader.TroubleshootKinds
+		var err error
+		if i >= len(args) {
+			source, err = loader.LoadRedactors(rawSpecs...)
+		} else {
+			loadOptions.RawSpecs = rawSpecs
+			source, err = loader.LoadSpecs(ctx, loadOptions)
+		}
+		if err != nil {
+			if requestedRedactor {
+				return nil, errors.Wrapf(err, "--redactors input %d", redactorIndex+1)
+			}
+			if downloadHost == "" || errors.Is(err, loader.ErrInvalidRedactor) {
+				return nil, err
+			}
+			fmt.Println(color.YellowString("failed to load spec from URI %q: %v\n", downloadHost, err))
+			continue
+		}
+		if requestedRedactor {
+			if err := source.RequireRedactor(fmt.Sprintf("--redactors input %d", redactorIndex+1)); err != nil {
+				return nil, err
+			}
+		}
+		if downloadHost != "" {
+			// Never follow a second URI from a downloaded bundle.
+			for i := range source.SupportBundlesV1Beta2 {
+				source.SupportBundlesV1Beta2[i].Spec.Uri = ""
+			}
+			downloads.Add(source)
+		} else {
+			kinds.Add(source)
 		}
 	}
 
-	loadOptions.RawSpecs = rawSpecs
-	kinds, err := loader.LoadSpecs(ctx, loadOptions)
-	if err != nil {
-		return nil, err
+	if preflightsOnly {
+		return loader.LoadSpecs(ctx, loadOptions)
 	}
-	if allURLSpecs.Len() > 0 {
-		kinds.Add(allURLSpecs)
-	}
+	// Local specs (including --redactors) have always run before HTTP specs.
+	kinds.Add(downloads)
 
-	if !preflightsOnly && vp.GetBool("load-cluster-specs") {
+	if vp.GetBool("load-cluster-specs") {
 		clusterKinds, err := LoadFromCluster(ctx, client, vp.GetStringSlice("selector"), vp.GetString("namespace"))
 		if err != nil {
 			if kinds.IsEmpty() {
@@ -245,6 +273,15 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 			}
 			fmt.Println(color.YellowString("failed to load specs from cluster: %v\n", err))
 		} else {
+			// Label discovery can span namespaces. A discovered spec can add
+			// protection, but only an explicitly supplied spec may reduce it.
+			for i := range clusterKinds.RedactorsV1Beta2 {
+				spec := &clusterKinds.RedactorsV1Beta2[i].Spec
+				if spec.BuiltinRedactors != nil && len(spec.BuiltinRedactors.ExcludeFiles) > 0 {
+					klog.Warning("Ignoring builtinRedactors.excludeFiles from a discovered Redactor. Pass the reviewed spec explicitly with --redactors to enable exclusions.")
+					spec.BuiltinRedactors = nil
+				}
+			}
 			kinds.Add(clusterKinds)
 		}
 	}
@@ -252,18 +289,50 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 	return kinds, nil
 }
 
-func downloadFromHttpURL(ctx context.Context, url string, headers map[string]string) (string, error) {
-	hs := []string{}
-	for k, v := range headers {
-		hs = append(hs, fmt.Sprintf("%s: %s", k, v))
-	}
+// HTTPStatusError keeps only the numeric status, never the server's response body.
+type HTTPStatusError int
 
-	klog.V(1).Infof("Downloading troubleshoot specs: url=%s, headers=[%v]", url, strings.Join(hs, ", "))
+func (status HTTPStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d", status)
+}
+
+// RedactorDownloadError preserves the cause for callers. The message shows
+// HTTP status, cancellation, or deadline expiry. Other failures display
+// "request failed" because raw errors can contain signed redirect URLs.
+func RedactorDownloadError(host string, err error) error {
+	code := constants.EXIT_CODE_CATCH_ALL
+	var exitErr *types.ExitCodeError
+	if errors.As(err, &exitErr) {
+		code = exitErr.ExitStatus()
+	}
+	return &types.ExitCodeError{
+		Code: code,
+		Msg:  fmt.Sprintf("failed to download Redactor input from %s: %s", host, downloadErrorReason(err)),
+		Err:  err,
+	}
+}
+
+func downloadErrorReason(err error) string {
+	var status HTTPStatusError
+	switch {
+	case errors.As(err, &status):
+		return status.Error()
+	case errors.Is(err, context.Canceled):
+		return context.Canceled.Error()
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded.Error()
+	default:
+		return "request failed"
+	}
+}
+
+func downloadFromHttpURL(ctx context.Context, url string, headers map[string]string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		// exit code: should this be catch all or spec issues...?
 		return "", types.NewExitCodeError(constants.EXIT_CODE_CATCH_ALL, err)
 	}
+	klog.V(1).Infof("Downloading troubleshoot specs from %s", req.URL.Host)
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
@@ -275,7 +344,10 @@ func downloadFromHttpURL(ctx context.Context, url string, headers map[string]str
 	}
 	defer resp.Body.Close()
 
-	klog.V(1).Infof("Response status: %s", resp.Status)
+	klog.V(1).Infof("Response status: %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		return "", types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, HTTPStatusError(resp.StatusCode))
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)

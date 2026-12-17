@@ -12,6 +12,7 @@ import (
 )
 
 type YamlRedactor struct {
+	report     *report
 	maskPath   []string
 	foundMatch bool
 	filePath   string
@@ -21,7 +22,7 @@ type YamlRedactor struct {
 
 func NewYamlRedactor(yamlPath, filePath, name string) *YamlRedactor {
 	pathComponents := strings.Split(yamlPath, ".")
-	return &YamlRedactor{maskPath: pathComponents, filePath: filePath, redactName: name}
+	return &YamlRedactor{maskPath: pathComponents, filePath: filePath, redactName: name, report: allRedactions}
 }
 
 func (r *YamlRedactor) Redact(input io.Reader, path string) io.Reader {
@@ -35,7 +36,10 @@ func (r *YamlRedactor) Redact(input io.Reader, path string) io.Reader {
 			return input
 		}
 	}
-	return &yamlReader{input: input, rule: *r, path: path}
+	// Use the concrete path for tokenization, independently of the glob.
+	rule := *r
+	rule.filePath = path
+	return &yamlReader{input: input, rule: rule, path: path}
 }
 
 // YAML needs a whole document. Load it only on the first read so that a
@@ -77,7 +81,7 @@ func (r *yamlReader) load() (*bytes.Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	addRedaction(Redaction{
+	r.rule.report.addRedaction(Redaction{
 		RedactorName:      r.rule.redactName,
 		CharactersRemoved: len(doc) - len(out),
 		Line:              0, // YAML paths do not identify a source line.

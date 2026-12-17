@@ -113,6 +113,7 @@ type (
 	Post                                = v1beta2.Post
 	Put                                 = v1beta2.Put
 	Redact                              = v1beta2.Redact
+	BuiltinRedactors                    = v1beta2.BuiltinRedactors
 	RedactorSpec                        = v1beta2.RedactorSpec
 	RedactorStatus                      = v1beta2.RedactorStatus
 	Regex                               = v1beta2.Regex

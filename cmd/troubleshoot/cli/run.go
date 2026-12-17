@@ -83,15 +83,7 @@ func runTroubleshoot(v *viper.Viper, args []string) error {
 
 	// For --dry-run, we want to print the yaml and exit
 	if v.GetBool("dry-run") {
-		k := loader.TroubleshootKinds{
-			SupportBundlesV1Beta2: []troubleshootv1beta2.SupportBundle{*mainBundle},
-		}
-		// If we have redactors, add them to the temp kinds object
-		if len(additionalRedactors.Spec.Redactors) > 0 {
-			k.RedactorsV1Beta2 = []troubleshootv1beta2.Redactor{*additionalRedactors}
-		}
-
-		out, err := k.ToYaml()
+		out, err := dryRunYAML(mainBundle, additionalRedactors)
 		if err != nil {
 			return types.NewExitCodeError(constants.EXIT_CODE_CATCH_ALL, errors.Wrap(err, "failed to convert specs to yaml"))
 		}
@@ -316,6 +308,14 @@ the %s Admin Console to begin analysis.`
 	return nil
 }
 
+func dryRunYAML(bundle *troubleshootv1beta2.SupportBundle, rules *troubleshootv1beta2.Redactor) (string, error) {
+	kinds := loader.TroubleshootKinds{SupportBundlesV1Beta2: []troubleshootv1beta2.SupportBundle{*bundle}}
+	if len(rules.Spec.Redactors) > 0 || rules.Spec.BuiltinRedactors != nil {
+		kinds.RedactorsV1Beta2 = []troubleshootv1beta2.Redactor{*rules}
+	}
+	return kinds.ToYaml()
+}
+
 // loadSupportBundleSpecsFromURIs loads support bundle specs from URIs
 func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.TroubleshootKinds) error {
 	moreKinds := loader.NewTroubleshootKinds()
@@ -339,8 +339,11 @@ func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.Troublesh
 			klog.Warningf("unable to load support bundle from URI: %q: %v", s.Spec.Uri, err)
 			continue
 		}
-		k, err := loader.LoadSpecs(ctx, loader.LoadOptions{RawSpec: string(rawSpec)})
+		k, err := loader.LoadSpecs(ctx, loader.LoadOptions{RawSpec: string(rawSpec), StrictRedactors: true})
 		if err != nil {
+			if errors.Is(err, loader.ErrInvalidRedactor) {
+				return err
+			}
 			// add back original spec
 			moreKinds.SupportBundlesV1Beta2 = append(moreKinds.SupportBundlesV1Beta2, s)
 			klog.Warningf("unable to load spec: %v", err)
@@ -356,7 +359,7 @@ func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.Troublesh
 
 		// finally append the uri spec
 		moreKinds.SupportBundlesV1Beta2 = append(moreKinds.SupportBundlesV1Beta2, k.SupportBundlesV1Beta2...)
-
+		kinds.AddUpstreamRedactors(k)
 	}
 
 	kinds.SupportBundlesV1Beta2 = moreKinds.SupportBundlesV1Beta2
@@ -365,15 +368,8 @@ func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.Troublesh
 }
 
 func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) (*troubleshootv1beta2.SupportBundle, *troubleshootv1beta2.Redactor, error) {
-	var (
-		kinds     = loader.NewTroubleshootKinds()
-		vp        = viper.GetViper()
-		redactors = vp.GetStringSlice("redactors")
-		allArgs   = append(args, redactors...)
-		err       error
-	)
-
-	kinds, err = specs.LoadFromCLIArgs(ctx, client, allArgs, vp)
+	vp := viper.GetViper()
+	kinds, err := specs.LoadFromCLIArgs(ctx, client, args, vp)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "failed to load specs from CLI args")
 	}
@@ -383,7 +379,7 @@ func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) 
 	if !viper.GetBool("no-uri") {
 		err := loadSupportBundleSpecsFromURIs(ctx, kinds)
 		if err != nil {
-			klog.Warningf("unable to load support bundles from URIs: %v", err)
+			return nil, nil, errors.Wrap(err, "unable to load support bundles from URIs")
 		}
 	}
 
@@ -471,15 +467,20 @@ func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) 
 
 	additionalRedactors := &troubleshootv1beta2.Redactor{
 		TypeMeta: metav1.TypeMeta{
-			APIVersion: "troubleshoot.replicated.com/v1beta2",
+			APIVersion: constants.Troubleshootv1beta2Kind,
 			Kind:       "Redactor",
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "merged-redactors-spec",
 		},
 	}
-	for _, r := range kinds.RedactorsV1Beta2 {
-		additionalRedactors.Spec.Redactors = util.Append(additionalRedactors.Spec.Redactors, r.Spec.Redactors)
+	rules, err := kinds.MergedRedactor()
+	if err != nil {
+		return nil, nil, err
+	}
+	if rules != nil {
+		additionalRedactors.Spec.Redactors = rules.Spec.Redactors
+		additionalRedactors.Spec.BuiltinRedactors = rules.Spec.BuiltinRedactors
 	}
 
 	// dedupe specs

@@ -18,7 +18,7 @@ import (
 	"github.com/replicatedhq/troubleshoot/pkg/redact"
 )
 
-func uploadSupportBundle(r *troubleshootv1beta2.ResultRequest, archivePath string) error {
+func uploadSupportBundle(r *troubleshootv1beta2.ResultRequest, archivePath string, report redact.RedactionList) error {
 	contentType := getExpectedContentType(r.URI)
 	if contentType != "" && contentType != "application/tar+gzip" {
 		return fmt.Errorf("cannot upload content type %s", contentType)
@@ -67,7 +67,7 @@ func uploadSupportBundle(r *troubleshootv1beta2.ResultRequest, archivePath strin
 			Redactions redact.RedactionList `json:"redactions"`
 		}
 
-		redactBytes, err := json.Marshal(PutSupportBundleRedactions{Redactions: redact.GetRedactionList()})
+		redactBytes, err := json.Marshal(PutSupportBundleRedactions{Redactions: report})
 		if err != nil {
 			return errors.Wrap(err, "get redaction report")
 		}

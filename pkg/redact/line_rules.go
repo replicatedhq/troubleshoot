@@ -18,6 +18,7 @@ type lineRuleFactory interface {
 }
 
 type redactionLine struct {
+	report *report
 	number int
 	data   []byte
 	lower  []byte
@@ -70,7 +71,7 @@ func (l *redactionLine) replace(out []byte, name, file string, isDefault bool) {
 	if bytes.Equal(l.data, out) {
 		return
 	}
-	addRedaction(Redaction{
+	l.report.addRedaction(Redaction{
 		RedactorName:      name,
 		CharactersRemoved: len(l.data) - len(out),
 		Line:              l.number,
@@ -92,10 +93,14 @@ type redactingReader struct {
 }
 
 func newRedactingReader(input io.Reader, rules ...lineRule) io.Reader {
+	return allRedactions.newRedactingReader(input, rules...)
+}
+
+func (r *report) newRedactingReader(input io.Reader, rules ...lineRule) io.Reader {
 	if len(rules) == 0 {
 		return input
 	}
-	return &redactingReader{input: NewLineReader(input), rules: rules}
+	return &redactingReader{input: NewLineReader(input), rules: rules, line: redactionLine{report: r}}
 }
 
 func (r *redactingReader) Read(p []byte) (int, error) {
@@ -105,7 +110,7 @@ func (r *redactingReader) Read(p []byte) (int, error) {
 	if len(r.pending) == 0 && r.err == nil {
 		line, newline, err := r.input.readLine(r.line.data[:0])
 		r.err = err
-		r.line = redactionLine{number: r.line.number + 1, data: line}
+		r.line = redactionLine{number: r.line.number + 1, data: line, report: r.line.report}
 		for _, rule := range r.rules {
 			if !newline && len(r.line.data) == 0 {
 				break // EOF, or an unterminated last line removed by an earlier rule.
