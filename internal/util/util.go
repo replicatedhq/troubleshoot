@@ -51,26 +51,31 @@ func AppName(name string) string {
 	return strings.Join(casedWords, " ")
 }
 
-// Match the document start marker, not the whole line. A flow mapping can
-// start directly after "--- ". Keep the original text for lint and let the
-// loader handle malformed documents individually.
-var yamlSeparator = regexp.MustCompile(`(?m)^---(?:[ \t]+(?:#[^\n]*)?$|[ \t]|$)`)
+// Match candidate marker lines without normalizing line breaks in the
+// document itself. JSON strings can contain literal Unicode separators.
+const yamlBreaks = "\r\n\u0085\u2028\u2029"
+
+var yamlSeparator = regexp.MustCompile("(?:^|\r\n|[" + yamlBreaks + "])(---[^" + yamlBreaks + "]*)")
 
 func SplitYAML(doc string) []string {
-	if strings.ContainsAny(doc, "\r\u0085\u2028\u2029") {
-		doc = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n").Replace(doc)
+	if !strings.Contains(doc, "---") || json.Valid([]byte(doc)) {
+		return []string{doc}
 	}
 	var docs []string
 	start := 0
-	for _, marker := range yamlSeparator.FindAllStringIndex(doc, -1) {
-		if part := strings.TrimSuffix(doc[start:marker[0]], "\n"); strings.TrimSpace(part) != "" {
-			docs = append(docs, part)
+	for _, marker := range yamlSeparator.FindAllStringSubmatchIndex(doc, -1) {
+		line := doc[marker[2]:marker[3]]
+		if len(line) > 3 && line[3] != ' ' && line[3] != '\t' {
+			continue // e.g. "---value" is a scalar, not a document start.
+		}
+		if marker[0] > start && strings.TrimSpace(doc[start:marker[0]]) != "" {
+			docs = append(docs, doc[start:marker[0]])
 		}
 		// Preserve the marker for inline YAML. Kubernetes otherwise
 		// interprets a flow mapping beginning with "{" as strict JSON.
-		start = marker[0]
-		if marker[1] < len(doc) && doc[marker[1]] == '\n' {
-			start = marker[1] + 1
+		start = marker[2]
+		if rest := strings.TrimLeft(line[3:], " \t"); rest == "" || rest[0] == '#' {
+			start = len(doc) - len(strings.TrimLeft(doc[marker[1]:], yamlBreaks))
 		}
 	}
 	return append(docs, doc[start:])
