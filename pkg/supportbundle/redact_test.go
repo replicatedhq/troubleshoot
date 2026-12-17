@@ -10,9 +10,12 @@ import (
 	"path/filepath"
 	"testing"
 
+	internalspecs "github.com/replicatedhq/troubleshoot/internal/specs"
 	"github.com/replicatedhq/troubleshoot/internal/testutils"
 	v1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/redact"
+	"github.com/replicatedhq/troubleshoot/pkg/types"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
 )
@@ -58,7 +61,11 @@ func TestRedactorErrorIdentifiesSource(t *testing.T) {
 		require.ErrorContains(t, err, server.Listener.Addr().String())
 		require.NotContains(t, err.Error(), "private")
 		if path == "/missing" {
-			require.ErrorContains(t, err, "404")
+			require.ErrorContains(t, err, "HTTP 404")
+			require.ErrorIs(t, err, internalspecs.HTTPStatusError(http.StatusNotFound))
+			var exitErr types.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			require.Equal(t, constants.EXIT_CODE_SPEC_ISSUES, exitErr.ExitStatus())
 		}
 	}
 }

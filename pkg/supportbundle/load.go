@@ -14,11 +14,13 @@ import (
 	"github.com/replicatedhq/troubleshoot/internal/util"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/client/troubleshootclientset/scheme"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/docrewrite"
 	"github.com/replicatedhq/troubleshoot/pkg/httputil"
 	"github.com/replicatedhq/troubleshoot/pkg/loader"
 	"github.com/replicatedhq/troubleshoot/pkg/oci"
 	"github.com/replicatedhq/troubleshoot/pkg/specs"
+	"github.com/replicatedhq/troubleshoot/pkg/types"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/yaml"
@@ -357,7 +359,7 @@ func loadSpecFromURL(arg string) ([]byte, error) {
 
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return nil, internalspecs.HTTPStatusError(resp.StatusCode)
+			return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, internalspecs.HTTPStatusError(resp.StatusCode))
 		}
 
 		body, err := io.ReadAll(resp.Body)
