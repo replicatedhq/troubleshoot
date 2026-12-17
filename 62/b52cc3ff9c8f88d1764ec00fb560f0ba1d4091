@@ -1,0 +1,29 @@
+pkg/apis/troubleshoot/v1beta2/cluster_resource.go
+  s_987ff472e3374f::t_aac8a768308d0a 4,20,35-42,45-48,53-56,73-74
+  s_987ff472e3374f::t_b21821ce0d8d7f 21
+pkg/apis/troubleshoot/v1beta2/cluster_resource_test.go
+  s_987ff472e3374f::t_80bff74f19b76b 9,13-23
+  s_987ff472e3374f::t_c1ed00f5a82910 24
+pkg/loader/v3/loader_test.go
+  s_987ff472e3374f::t_80bff74f19b76b 75-91
+pkg/apis/troubleshoot/v1beta3/preflight_types_test.go
+  s_987ff472e3374f::t_80bff74f19b76b 60-87
+pkg/apis/troubleshoot/v1beta3/preflight_types.go
+  s_987ff472e3374f::t_aac8a768308d0a 104-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "62b52cc3ff9c8f88d1764ec00fb560f0ba1d4091",
+  "prompts": {},
+  "sessions": {
+    "s_987ff472e3374f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a285d1-2d08-7243-8876-d72f1d68ce0b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
