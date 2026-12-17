@@ -1,0 +1,27 @@
+pkg/collect/redact.go
+  s_a982358a0e53f3::t_97111e2df1c553 73-76,105,111-122
+  s_a982358a0e53f3::t_2c86ece0327b26 68-72,77-78
+internal/specs/specs.go
+  s_a982358a0e53f3::t_bbac74036afe5d 92,115-116,220,226-227,230-231,235-246,248-251,253-257,259,262-270,273-274,279
+internal/specs/specs_test.go
+  s_a982358a0e53f3::t_5ba02ee17ef2c3 270-283
+pkg/collect/redact_stream_test.go
+  s_a982358a0e53f3::t_5ba02ee17ef2c3 173-174
+  s_a982358a0e53f3::t_50b61a363e6a29 172,175-183
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dd021dbc514d405459f2d9229191cf9818bfe3e8",
+  "prompts": {},
+  "sessions": {
+    "s_a982358a0e53f3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2851d-6660-7b23-b8a1-98e4baedd174",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
