@@ -173,7 +173,7 @@ func loadBundleRedactors(docs, uris, upstream []string) (*troubleshootv1beta2.Re
 		name := fmt.Sprintf("Redactor input %d (%s)", i+1, label)
 		raw, err := LoadRedactorSpec(uri)
 		if err != nil {
-			if remote && !errors.Is(err, errHTTPStatus) {
+			if remote {
 				return nil, errors.Wrapf(internalspecs.RedactorDownloadError(label, err), "input %d", i+1)
 			}
 			return nil, errors.Wrapf(err, "failed to load %s", name)
@@ -306,8 +306,6 @@ func loadSpec(arg string) ([]byte, error) {
 	return spec, nil
 }
 
-var errHTTPStatus = errors.New("request returned non 200 response")
-
 func loadSpecFromURL(arg string) ([]byte, error) {
 	for {
 		req, err := http.NewRequest("GET", arg, nil)
@@ -327,7 +325,7 @@ func loadSpecFromURL(arg string) ([]byte, error) {
 
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return nil, errors.Wrapf(errHTTPStatus, "HTTP %d", resp.StatusCode)
+			return nil, internalspecs.HTTPStatusError(resp.StatusCode)
 		}
 
 		body, err := io.ReadAll(resp.Body)

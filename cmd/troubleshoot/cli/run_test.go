@@ -545,6 +545,10 @@ spec:
   extra: ignored
   redactors: [{removals: {values: [customer]}}]
 ---
+apiVersion: other.example/v1
+kind: Redactor
+spec: {unrelated: true}
+---
 apiVersion: troubleshoot.sh/v1beta2
 kind: SupportBundle
 spec:

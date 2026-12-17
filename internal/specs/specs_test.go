@@ -265,24 +265,42 @@ spec:
 	require.NoError(t, err)
 	require.NotNil(t, rules)
 	require.Len(t, rules.Spec.Redactors, 2)
-	require.Equal(t, "embedded", rules.Spec.Redactors[0].Name)
-	require.Equal(t, "extra", rules.Spec.Redactors[1].Name)
+	require.Equal(t, "extra", rules.Spec.Redactors[0].Name)
+	require.Equal(t, "embedded", rules.Spec.Redactors[1].Name)
 	require.NotNil(t, rules.Spec.BuiltinRedactors)
 	require.Equal(t, []string{"logs/*.log"}, rules.Spec.BuiltinRedactors.ExcludeFiles)
 }
 
-func TestEmptyOverlappingRedactorSource(t *testing.T) {
+func TestOverlappingSourceRequiresRedactor(t *testing.T) {
 	bundle := testutils.ServeFromFilePath(t, "apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle")
 	empty := testutils.ServeFromFilePath(t, "")
 	vp := viper.New()
 	vp.Set("redactors", []string{bundle})
-	kinds, err := LoadFromCLIArgs(t.Context(), nil, []string{bundle}, vp)
-	require.NoError(t, err)
-	require.Len(t, kinds.SupportBundlesV1Beta2, 1)
+	_, err := LoadFromCLIArgs(t.Context(), nil, []string{bundle}, vp)
+	require.ErrorIs(t, err, loader.ErrInvalidRedactor)
 
 	vp.Set("redactors", []string{empty})
 	_, err = LoadFromCLIArgs(t.Context(), nil, []string{bundle, empty}, vp)
 	require.ErrorIs(t, err, loader.ErrInvalidRedactor)
+}
+
+func TestRedactorHTTPStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec: {builtinRedactors: {excludeFiles: ['**']}}")
+	}))
+	defer server.Close()
+	source := server.URL + "/rules?token=private"
+	vp := viper.New()
+	vp.Set("redactors", []string{source})
+	_, err := LoadFromCLIArgs(t.Context(), nil, nil, vp)
+	require.ErrorContains(t, err, "503")
+	require.NotContains(t, err.Error(), "private")
+
+	// Optional URL inputs may be skipped, but their error bodies must never supply rules.
+	got, err := LoadFromCLIArgs(t.Context(), nil, []string{source}, viper.New())
+	require.NoError(t, err)
+	require.Empty(t, got.RedactorsV1Beta2)
 }
 
 func TestRedactorDownloadError(t *testing.T) {

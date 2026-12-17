@@ -69,6 +69,21 @@ type parsedDoc struct {
 	APIVersion string `json:"apiVersion"`
 }
 
+func (d parsedDoc) isTroubleshootGroup() bool {
+	group, _, _ := strings.Cut(d.APIVersion, "/")
+	return group == "troubleshoot.sh" || group == "troubleshoot.replicated.com"
+}
+
+// A document missing its type metadata can still contain custom rules.
+// Inspect the actual spec keys so unrelated templates and comments are ignored.
+func hasRedactorFields(doc string) bool {
+	var fields struct {
+		Spec map[string]json.RawMessage `json:"spec"`
+	}
+	return yaml.Unmarshal([]byte(doc), &fields) == nil &&
+		(fields.Spec["redactors"] != nil || fields.Spec["builtinRedactors"] != nil)
+}
+
 type LoadOptions struct {
 	RawSpecs []string
 	RawSpec  string
@@ -347,8 +362,11 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 			default:
 				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, errors.Errorf("%T type is not a Secret or ConfigMap", v))
 			}
-		} else if (l.strictRedactors && parsed.Kind == "Redactor") || parsed.APIVersion == constants.Troubleshootv1beta3Kind || parsed.APIVersion == constants.Troubleshootv1beta2Kind || parsed.APIVersion == constants.Troubleshootv1beta1Kind {
-			// If it's not a configmap or secret, just append it to the splitdocs
+		} else if parsed.APIVersion == constants.Troubleshootv1beta3Kind ||
+			parsed.APIVersion == constants.Troubleshootv1beta2Kind ||
+			parsed.APIVersion == constants.Troubleshootv1beta1Kind ||
+			(l.strictRedactors && (parsed.Kind == "Redactor" || parsed.APIVersion == "")) {
+			// Validate direct and wrapped Redactors together, including incomplete headers.
 			splitdocs = append(splitdocs, rawDoc)
 		} else {
 			klog.V(2).Infof("Skip loading %q kind", parsed.Kind)
@@ -378,7 +396,16 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 			continue
 		}
 		if l.strictRedactors {
+			if parsed.APIVersion == "" && parsed.Kind != "Redactor" {
+				if hasRedactorFields(doc) {
+					kinds.redactorFieldErr = redactorError(index+1, "check apiVersion and kind")
+				}
+				continue
+			}
 			if parsed.Kind == "Redactor" {
+				if parsed.APIVersion != "" && !parsed.isTroubleshootGroup() {
+					continue // A different API group can define its own Redactor.
+				}
 				obj, _, err := redactorDecoder.Decode([]byte(doc), nil, nil)
 				if runtime.IsStrictDecodingError(err) {
 					// Kubernetes still returns the object with known fields populated.
@@ -396,7 +423,7 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 			}
 			// Reject a typo in a Troubleshoot kind when using exclusions, but
 			// leave valid unrelated documents to their own loaders.
-			if strings.HasPrefix(parsed.APIVersion, "troubleshoot.") && !scheme.Scheme.Recognizes(troubleshootv1beta2.SchemeGroupVersion.WithKind(parsed.Kind)) {
+			if parsed.isTroubleshootGroup() && !scheme.Scheme.Recognizes(troubleshootv1beta2.SchemeGroupVersion.WithKind(parsed.Kind)) {
 				kinds.redactorFieldErr = redactorError(index+1, "check kind")
 			}
 			if l.redactorsOnly {

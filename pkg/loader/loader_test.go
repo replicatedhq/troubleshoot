@@ -13,13 +13,18 @@ import (
 
 func TestRedactorValidationWithExclusions(t *testing.T) {
 	const exclusion = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec: {builtinRedactors: {excludeFiles: ['*.log']}}"
+	const headerless = "spec: {redactors: [{removals: {values: [clientID]}}]}"
 	for _, doc := range []string{
+		headerless,
+		"apiVersion: v1\nkind: ConfigMap\ndata:\n  redactor-spec: |\n    " + headerless,
 		"apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{removals: {value: [clientID]}}]",
 		"apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{removals: {Values: [clientID]}}]",
 		"apiVersion: troubleshoot.sh/v1beta3\nkind: Redactor\nspec:\n  redactors: [{removals: {values: [clientID]}}]\n  redactors: []",
 		`{"apiVersion":"troubleshoot.sh/v1beta2","kind":"Redactor","spec":{"redactors":[{"removals":{"values":["clientID"]}}],"redactors":[]}}`,
 	} {
 		kinds, err := LoadRedactors(doc)
+		require.NoError(t, err)
+		_, err = kinds.MergedRedactor()
 		require.NoError(t, err)
 		another, err := LoadRedactors(exclusion)
 		require.NoError(t, err)

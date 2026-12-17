@@ -5,7 +5,29 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestLintPreservesDocumentSeparators(t *testing.T) {
+	const doc = "apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle\nmetadata: {name: example}\nspec:\n  hostCollectors:\n    - hostOS: {}\n"
+	bad := strings.Replace(doc, "example", "'{{ .Values.name }}'", 1)
+	const prefix = "--- # first\r\n\n" + doc + "--- # second\r\u2028"
+	path := filepath.Join(t.TempDir(), "bundle.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(prefix+bad), 0600))
+	opts := LintOptions{FilePaths: []string{path}}
+	results, err := LintFiles(opts)
+	require.NoError(t, err)
+	require.Len(t, results[0].Errors, 1)
+	require.Equal(t, 13, results[0].Errors[0].Line)
+
+	opts.Fix = true
+	_, err = LintFiles(opts)
+	require.NoError(t, err)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, prefix+strings.Replace(bad, "v1beta2", "v1beta3", 1), string(got))
+}
 
 func TestLintMultipleFiles(t *testing.T) {
 	// Get the project root by going up from pkg/lint

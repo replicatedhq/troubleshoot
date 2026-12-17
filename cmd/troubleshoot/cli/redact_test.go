@@ -32,8 +32,11 @@ func TestBundleRedactionEntryPoints(t *testing.T) {
 	const exclude = header + "  builtinRedactors: {excludeFiles: ['host-collectors/copy/*.log']}\n"
 	// Masking the key before the value prevents the ID regex from matching.
 	const maskKey = header + "  redactors: [{removals: {values: [customer_id]}}]\n"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, bundle+"---\n"+maskKey+"---\n"+exclude)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		fmt.Fprint(w, bundle+"---\n"+maskKey)
+		if req.URL.Path != "/positional" {
+			fmt.Fprint(w, "---\n"+exclude)
+		}
 	}))
 	defer srv.Close()
 	options := func(enabled bool) supportbundle.SupportBundleCreateOpts {
@@ -51,9 +54,19 @@ func TestBundleRedactionEntryPoints(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want+"\n", string(data))
 	}
+	t.Run("local rules precede positional URL rules without exclusions", func(t *testing.T) {
+		viper.Reset()
+		viper.Set("redactors", []string{testutils.ServeFromFilePath(t, maskID)})
+		sb, rules, err := loadSpecs(t.Context(), []string{srv.URL + "/positional"}, fake.NewSimpleClientset())
+		require.NoError(t, err)
+		result, err := supportbundle.CollectSupportBundleFromSpec(&sb.Spec, rules, options(true))
+		require.NoError(t, err)
+		check(t, result.ArchivePath, "password=***HIDDEN***; ***HIDDEN***=***HIDDEN***")
+	})
 	wrapped := fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\ndata:\n  support-bundle-spec: %q\n  redactor-spec: %q\n", bundle+"---\n"+maskID, exclude)
 	for _, tc := range []struct{ name, spec, rules, want string }{
 		{"wrapped", bundle, wrapped, "password=original; customer_id=***HIDDEN***"},
+		{"commented separator", bundle, exclude + "--- # custom rules\r\n" + maskID, "password=original; customer_id=***HIDDEN***"},
 		{"upstream", strings.Replace(bundle, "spec:\n", "spec:\n  uri: "+srv.URL+"\n", 1), maskID, "password=***HIDDEN***; ***HIDDEN***=***HIDDEN***"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

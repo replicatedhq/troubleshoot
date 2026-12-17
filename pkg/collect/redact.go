@@ -96,15 +96,11 @@ func memoryRedactionTargets(input CollectorResult, hasExclusions bool) map[strin
 		groups[key] = append(groups[key], name)
 	}
 
-	// A plain alias cannot turn an archive into an excludable text file.
 	// For pod logs prefer the collector path over legacy analyzer keys.
 	const podLogs = constants.CLUSTER_RESOURCES_DIR + "/" + constants.CLUSTER_RESOURCES_PODS_LOGS + "/"
 	for _, names := range groups {
 		slices.Sort(names)
 		i := slices.IndexFunc(names, func(name string) bool { return strings.HasPrefix(filepath.ToSlash(name), podLogs) })
-		if archive := slices.IndexFunc(names, isRedactionArchive); hasExclusions && archive >= 0 {
-			i = archive
-		}
 		if i > 0 {
 			names[0], names[i] = names[i], names[0]
 		}
@@ -261,9 +257,21 @@ func RedactResultWithPolicy(bundlePath string, input CollectorResult, policy red
 // Return bytes only when the caller needs to update an in-memory result.
 // Select rules before opening the file so a fully excluded file stays untouched.
 func (target redactionTarget) redactFile(bundlePath, file string, policy redact.Policy) ([]byte, error) {
-	archive := isRedactionArchive(file)
+	// With exclusions, an archive extension on any alias protects the
+	// members. Use that name for the format only, never for writing.
+	var archive string
+	if isRedactionArchive(file) {
+		archive = file
+	} else if policy.HasExclusions() {
+		// Match the lexical order of in-memory aliases on disk as well.
+		for _, alias := range target.aliases {
+			if isRedactionArchive(alias) && (archive == "" || alias < archive) {
+				archive = alias
+			}
+		}
+	}
 	var rules redact.FileRedactor
-	if !archive {
+	if archive == "" {
 		if target.keepBuiltins {
 			policy = policy.WithoutExclusions()
 		}
@@ -291,7 +299,7 @@ func (target redactionTarget) redactFile(bundlePath, file string, policy redact.
 	closeReader := sync.OnceValue(reader.Close)
 	defer closeReader()
 
-	if !archive {
+	if archive == "" {
 		redacted := rules.Redact(reader)
 		if bundlePath == "" {
 			return io.ReadAll(redacted)
@@ -304,7 +312,7 @@ func (target redactionTarget) redactFile(bundlePath, file string, policy redact.
 		return nil, err
 	}
 	defer os.RemoveAll(tmpDir)
-	members, headers, err := decompressFile(tmpDir, reader, file)
+	members, headers, err := decompressFile(tmpDir, reader, archive)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to decompress archive")
 	}
@@ -320,7 +328,7 @@ func (target redactionTarget) redactFile(bundlePath, file string, policy redact.
 	if err != nil {
 		return nil, err
 	}
-	err = compressFiles(tmpDir, members, headers, dst, file)
+	err = compressFiles(tmpDir, members, headers, dst, archive)
 	closeErr := result.CloseWriter(bundlePath, file, dst)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to re-compress archive")

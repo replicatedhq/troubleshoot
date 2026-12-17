@@ -186,12 +186,15 @@ func TestRedactResultSharedBuffer(t *testing.T) {
 
 func TestRedactResultArchive(t *testing.T) {
 	t.Chdir(t.TempDir())
-	t.Run("disk", func(t *testing.T) { checkArchive(t, t.TempDir()) })
-	t.Run("memory", func(t *testing.T) { checkArchive(t, "") })
+	t.Run("disk", func(t *testing.T) { checkArchive(t, t.TempDir(), "logs.tar", "alias.log") })
+	t.Run("memory", func(t *testing.T) { checkArchive(t, "", "logs.tar", "alias.log") })
+	t.Run("disk archive alias", func(t *testing.T) { checkArchive(t, t.TempDir(), "data.bin", "logs.tar") })
+	t.Run("memory archive alias", func(t *testing.T) { checkArchive(t, "", "data.bin", "logs.tar") })
 	require.NoFileExists(t, "logs.tar")
+	require.NoFileExists(t, "data.bin")
 }
 
-func checkArchive(t *testing.T, dir string) {
+func checkArchive(t *testing.T, dir, file, alias string) {
 	t.Helper()
 	t.Cleanup(redact.ResetRedactionList)
 	var archive bytes.Buffer
@@ -202,17 +205,27 @@ func checkArchive(t *testing.T, dir string) {
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	input := NewResult()
-	require.NoError(t, input.SaveResult(dir, "logs.tar", &archive))
-	require.NoError(t, input.SymLinkResult(dir, "alias.log", "logs.tar"))
+	require.NoError(t, input.SaveResult(dir, file, &archive))
+	// A second alias with a conflicting extension must not make format
+	// selection depend on map iteration order.
+	require.NoError(t, input.SymLinkResult(dir, "z.tgz", file))
+	require.NoError(t, input.SymLinkResult(dir, alias, file))
 	policy, err := redact.NewPolicy(troubleshootv1beta2.RedactorSpec{
-		BuiltinRedactors: &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: []string{"logs.tar", "alias.log", "app.log"}},
+		BuiltinRedactors: &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: []string{file, alias, "z.tgz", "app.log"}},
 	})
 	require.NoError(t, err)
 	require.NoError(t, RedactResultWithPolicy(dir, input, policy))
 	report := policy.FinishReport()
 	require.Empty(t, report.SkippedBuiltinRedactors)
 	require.Len(t, report.ByFile["app.log"], 1)
-	f, err := input.GetReader(dir, "alias.log")
+	if dir == "" {
+		require.Equal(t, input[file], input[alias])
+	} else {
+		target, err := os.Readlink(filepath.Join(dir, alias))
+		require.NoError(t, err)
+		require.Equal(t, file, target)
+	}
+	f, err := input.GetReader(dir, alias)
 	require.NoError(t, err)
 	defer f.Close()
 	r := tar.NewReader(f)
