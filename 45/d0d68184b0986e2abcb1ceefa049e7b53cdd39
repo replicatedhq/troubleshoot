@@ -1,0 +1,49 @@
+pkg/collect/redact_exclusions_test.go
+  s_1666be699b84a8::t_1366588285a273 125,132,134,149
+  s_1666be699b84a8::t_f799ed677cff3a 78,82-86,91,104-114,124,126-131,133,135-148
+  s_1666be699b84a8::t_ff3de545dd4dea 150-152
+pkg/supportbundle/load.go
+  s_1666be699b84a8::t_b39c4f2b5ae663 361,370,372,374,381,384,386-387
+  s_1666be699b84a8::t_9a71f1185f9752 17,355-360,362-363,366,368,371,373,375
+pkg/redact/redact.go
+  s_1666be699b84a8::t_6be996a5e162a6 226,230
+  s_1666be699b84a8::t_5b10ad529d5ceb 223-224,228
+  s_1666be699b84a8::t_7649400f443146 10,219-222,225,227,229,231-232,241,246
+internal/specs/specs_test.go
+  s_1666be699b84a8::t_66cd4cf61f96ce 409-417,420-435
+  s_1666be699b84a8::t_b90f882866540e 418-419
+internal/specs/specs.go
+  s_1666be699b84a8::t_4e45b9a197646f 12,88-89,100
+  s_1666be699b84a8::t_3599d124b107be 31,90-99,101-109,153-156,181-184
+pkg/loader/loader.go
+  s_1666be699b84a8::t_da39fe4e4dfbbd 221-233,276-280,298,300-301,338,346-348
+  s_1666be699b84a8::t_13539f07e55786 21,28,46,329,337,339-345,375,394
+  s_1666be699b84a8::t_c297594de6a3dc 324,330
+  s_1666be699b84a8::t_655a9cfc69909f 331,349,587-590,592-596,598
+pkg/loader/loader_test.go
+  s_1666be699b84a8::t_09ed7acfc8bf02 14-16,18-21,24-26
+  s_1666be699b84a8::t_4a61091d720822 17,22-23
+pkg/supportbundle/redact_test.go
+  s_1666be699b84a8::t_13efd47dcbe581 4,11,48-52,70-74,99
+  s_1666be699b84a8::t_1cb43af1738782 69
+pkg/collect/redact.go
+  s_1666be699b84a8::t_88d946fff0f2bd 8,65-73,81,84,86-106,110-112,184,334-336
+  s_1666be699b84a8::t_7f69a719e4ca02 77,80
+  s_1666be699b84a8::t_7ba3737f1e1cc8 18,74-76,78-79,82-83,85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "45d0d68184b0986e2abcb1ceefa049e7b53cdd39",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
