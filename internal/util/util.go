@@ -51,11 +51,29 @@ func AppName(name string) string {
 	return strings.Join(casedWords, " ")
 }
 
-// A document separator may include a comment or use Windows line endings.
-var yamlSeparator = regexp.MustCompile(`\r?\n---(?:[ \t]+(?:#[^\r\n]*)?)?\r?\n`)
+// Match the document start marker, not the whole line. A flow mapping can
+// start directly after "--- ". Keep the original text for lint and let the
+// loader handle malformed documents individually.
+var yamlSeparator = regexp.MustCompile(`(?m)^---(?:[ \t]+(?:#[^\n]*)?$|[ \t]|$)`)
 
 func SplitYAML(doc string) []string {
-	return yamlSeparator.Split(doc, -1)
+	if strings.ContainsAny(doc, "\r\u0085\u2028\u2029") {
+		doc = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n").Replace(doc)
+	}
+	var docs []string
+	start := 0
+	for _, marker := range yamlSeparator.FindAllStringIndex(doc, -1) {
+		if part := strings.TrimSuffix(doc[start:marker[0]], "\n"); strings.TrimSpace(part) != "" {
+			docs = append(docs, part)
+		}
+		// Preserve the marker for inline YAML. Kubernetes otherwise
+		// interprets a flow mapping beginning with "{" as strict JSON.
+		start = marker[0]
+		if marker[1] < len(doc) && doc[marker[1]] == '\n' {
+			start = marker[1] + 1
+		}
+	}
+	return append(docs, doc[start:])
 }
 
 func EstimateNumberOfLines(text string) int {

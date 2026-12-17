@@ -3,6 +3,7 @@ package redact
 import (
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,21 +20,13 @@ const (
 )
 
 var (
-	allRedactions    RedactionList
-	redactionListMut sync.Mutex
+	allRedactions = newReport()
 
 	// A regex cache to avoid recompiling the same regexes over and over
 	regexCache     = map[string]*regexp.Regexp{}
 	regexCacheLock sync.Mutex
 	maskTextBytes  = []byte(MASK_TEXT)
 )
-
-func init() {
-	allRedactions = RedactionList{
-		ByRedactor: map[string][]Redaction{},
-		ByFile:     map[string][]Redaction{},
-	}
-}
 
 // kurlInstallerRedactors are built-in redactors scoped to the kurl installer
 // custom resource. They previously applied only to the YAML copy of custom
@@ -91,6 +84,19 @@ type RedactionList struct {
 	ByFile                  map[string][]Redaction `json:"byFile" yaml:"byFile"`
 }
 
+// All file workers in a collection share one report, including nested archives.
+type report struct {
+	mu   sync.Mutex
+	list RedactionList
+}
+
+func newReport() *report {
+	return &report{list: RedactionList{
+		ByRedactor: map[string][]Redaction{},
+		ByFile:     map[string][]Redaction{},
+	}}
+}
+
 type Redaction struct {
 	RedactorName      string `json:"redactorName" yaml:"redactorName"`
 	CharactersRemoved int    `json:"charactersRemoved" yaml:"charactersRemoved"`
@@ -126,6 +132,39 @@ func RedactWithAliases(input io.Reader, path string, aliases []string, additiona
 type Policy struct {
 	Custom     []*troubleshootv1beta2.Redact
 	exclusions []glob.Glob
+	report     *report
+}
+
+// StartReport isolates this collection from other concurrent SDK calls.
+func (p *Policy) StartReport() {
+	p.report = newReport()
+}
+
+// FinishReport returns this collection's report after all workers have
+// finished. Preserve the last result for legacy GetRedactionList callers.
+func (p Policy) FinishReport() RedactionList {
+	if p.report == nil {
+		return GetRedactionList()
+	}
+	// Transfer ownership so reusing this policy cannot write to indexes
+	// protected by the legacy report's mutex.
+	p.report.mu.Lock()
+	result := p.report.list
+	p.report.list = newReport().list
+	p.report.mu.Unlock()
+
+	allRedactions.mu.Lock()
+	allRedactions.list = result.snapshot()
+	allRedactions.mu.Unlock()
+	result.sortSkipped()
+	return result
+}
+
+// WithoutExclusions retains custom rules and the report for files that
+// always require built-in redaction.
+func (p Policy) WithoutExclusions() Policy {
+	p.exclusions = nil
+	return p
 }
 
 // NewPolicy validates all exclusions before collection begins.
@@ -165,13 +204,17 @@ func (p Policy) excluded(path string) bool {
 
 // FileRedactor holds the ordered rules selected for one file.
 type FileRedactor struct {
-	path  string
-	rules []Redactor
+	path   string
+	rules  []Redactor
+	report *report
 }
 
 // ForFile applies custom selectors to any name, but skips built-ins only when
 // every name of the shared file is excluded.
 func (p Policy) ForFile(path string, aliases []string) (FileRedactor, error) {
+	if p.report == nil {
+		p.report = allRedactions
+	}
 	skip := p.excluded(path)
 	for _, alias := range aliases {
 		skip = skip && p.excluded(alias)
@@ -185,19 +228,20 @@ func (p Policy) ForFile(path string, aliases []string) (FileRedactor, error) {
 			return FileRedactor{}, err
 		}
 	}
-	custom, err := buildAdditionalRedactors(path, p.Custom, aliases...)
+	custom, err := buildAdditionalRedactors(path, p.Custom, p.report, aliases...)
 	if err != nil {
 		return FileRedactor{}, errors.Wrap(err, "build custom redactors")
 	}
 	if skip {
-		redactionListMut.Lock()
-		allRedactions.SkippedBuiltinRedactors = append(allRedactions.SkippedBuiltinRedactors, filepath.ToSlash(path))
+		p.report.mu.Lock()
+		skipped := append(p.report.list.SkippedBuiltinRedactors, filepath.ToSlash(path))
 		for _, alias := range aliases {
-			allRedactions.SkippedBuiltinRedactors = append(allRedactions.SkippedBuiltinRedactors, filepath.ToSlash(alias))
+			skipped = append(skipped, filepath.ToSlash(alias))
 		}
-		redactionListMut.Unlock()
+		p.report.list.SkippedBuiltinRedactors = skipped
+		p.report.mu.Unlock()
 	}
-	return FileRedactor{path: path, rules: append(rules, custom...)}, nil
+	return FileRedactor{path: path, rules: append(rules, custom...), report: p.report}, nil
 }
 
 // Empty reports whether a file can be left in place without reading it.
@@ -214,29 +258,38 @@ func (f FileRedactor) Redact(input io.Reader) io.Reader {
 			rules = append(rules, lr.newLineRule())
 			continue
 		}
-		input = r.Redact(newRedactingReader(input, rules...), f.path)
+		input = r.Redact(f.report.newRedactingReader(input, rules...), f.path)
 		rules = nil
 	}
-	return newRedactingReader(input, rules...)
+	return f.report.newRedactingReader(input, rules...)
 }
 
 func GetRedactionList() RedactionList {
-	redactionListMut.Lock()
-	defer redactionListMut.Unlock()
-	report := allRedactions
-	report.SkippedBuiltinRedactors = slices.Clone(report.SkippedBuiltinRedactors)
-	slices.Sort(report.SkippedBuiltinRedactors)
-	report.SkippedBuiltinRedactors = slices.Compact(report.SkippedBuiltinRedactors)
+	allRedactions.mu.Lock()
+	defer allRedactions.mu.Unlock()
+	report := allRedactions.list.snapshot()
+	report.sortSkipped()
 	return report
 }
 
+func (report RedactionList) snapshot() RedactionList {
+	// Existing matches are immutable. Clone the indexes so later appends
+	// cannot change the slice lengths observed while marshaling a report.
+	report.ByFile = maps.Clone(report.ByFile)
+	report.ByRedactor = maps.Clone(report.ByRedactor)
+	report.SkippedBuiltinRedactors = slices.Clone(report.SkippedBuiltinRedactors)
+	return report
+}
+
+func (report *RedactionList) sortSkipped() {
+	slices.Sort(report.SkippedBuiltinRedactors)
+	report.SkippedBuiltinRedactors = slices.Compact(report.SkippedBuiltinRedactors)
+}
+
 func ResetRedactionList() {
-	redactionListMut.Lock()
-	defer redactionListMut.Unlock()
-	allRedactions = RedactionList{
-		ByRedactor: map[string][]Redaction{},
-		ByFile:     map[string][]Redaction{},
-	}
+	allRedactions.mu.Lock()
+	allRedactions.list = newReport().list
+	allRedactions.mu.Unlock()
 
 	// Clear the regex cache as well. We do not want
 	// to keep this around in long running processes
@@ -247,7 +300,7 @@ func ResetRedactionList() {
 	regexCache = map[string]*regexp.Regexp{}
 }
 
-func buildAdditionalRedactors(path string, redacts []*troubleshootv1beta2.Redact, aliases ...string) ([]Redactor, error) {
+func buildAdditionalRedactors(path string, redacts []*troubleshootv1beta2.Redact, report *report, aliases ...string) ([]Redactor, error) {
 	additionalRedactors := []Redactor{}
 
 	for i, redact := range redacts {
@@ -292,6 +345,7 @@ func buildAdditionalRedactors(path string, redacts []*troubleshootv1beta2.Redact
 			// The selector already matched. The concrete filename may itself
 			// contain glob metacharacters, so do not use it as another pattern.
 			r := NewYamlRedactor(yaml, "", redactorName(i, j, redact.Name, "yaml"))
+			r.report = report
 			additionalRedactors = append(additionalRedactors, r)
 		}
 	}
@@ -652,7 +706,7 @@ func getRedactors(path string, aliases ...string) ([]Redactor, error) {
 	}
 
 	// Add built-in redactors that are scoped to specific custom resource files.
-	scopedRedactors, err := buildAdditionalRedactors(path, kurlInstallerRedactors, aliases...)
+	scopedRedactors, err := buildAdditionalRedactors(path, kurlInstallerRedactors, allRedactions, aliases...)
 	if err != nil {
 		return nil, err
 	}
@@ -731,11 +785,11 @@ func getTokenizedReplacementPatternWithPath(re *regexp.Regexp, line []byte, cont
 	return re.ReplaceAll(line, []byte(substStr))
 }
 
-func addRedaction(redaction Redaction) {
-	redactionListMut.Lock()
-	defer redactionListMut.Unlock()
-	allRedactions.ByRedactor[redaction.RedactorName] = append(allRedactions.ByRedactor[redaction.RedactorName], redaction)
-	allRedactions.ByFile[redaction.File] = append(allRedactions.ByFile[redaction.File], redaction)
+func (r *report) addRedaction(redaction Redaction) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.list.ByRedactor[redaction.RedactorName] = append(r.list.ByRedactor[redaction.RedactorName], redaction)
+	r.list.ByFile[redaction.File] = append(r.list.ByFile[redaction.File], redaction)
 }
 
 func redactorName(redactorNum, withinRedactorNum int, redactorName, redactorType string) string {

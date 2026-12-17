@@ -186,7 +186,7 @@ func RedactResultWithPolicy(bundlePath string, input CollectorResult, policy red
 			if !isArchive {
 				filePolicy := policy
 				if target.keepBuiltins {
-					filePolicy = redact.Policy{Custom: policy.Custom}
+					filePolicy = policy.WithoutExclusions()
 				}
 				var err error
 				rules, err = filePolicy.ForFile(file, target.aliases)
@@ -258,7 +258,7 @@ func RedactResultWithPolicy(bundlePath string, input CollectorResult, policy red
 
 				// Archive members have their own namespace. A bundle-relative
 				// exclusion must not disable built-ins on a same-named member.
-				err = RedactResult(tmpDir, subResult, policy.Custom)
+				err = RedactResultWithPolicy(tmpDir, subResult, policy.WithoutExclusions())
 				if err != nil {
 					errorCh <- errors.Wrap(err, "failed to redact file")
 					return

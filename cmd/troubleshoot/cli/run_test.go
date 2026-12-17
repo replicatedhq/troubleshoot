@@ -44,7 +44,13 @@ metadata:
   name: sb-2
 spec:
   collectors:
-    - clusterInfo: {}`))
+    - clusterInfo: {}
+---
+apiVersion: troubleshoot.sh/v1beta2
+kind: Redactor
+spec:
+  builtinRedactors: {excludeFiles: ["**"]}
+  redactors: [{removals: {values: [clientID]}}]`))
 	}))
 	defer srv.Close()
 
@@ -62,6 +68,9 @@ spec:
 
 	require.Len(t, kinds.SupportBundlesV1Beta2, 1)
 	assert.NotNil(t, kinds.SupportBundlesV1Beta2[0].Spec.Collectors[0].ClusterInfo)
+	require.Len(t, kinds.RedactorsV1Beta2, 1)
+	require.Nil(t, kinds.RedactorsV1Beta2[0].Spec.BuiltinRedactors)
+	require.Len(t, kinds.RedactorsV1Beta2[0].Spec.Redactors, 1)
 }
 
 func Test_loadMultipleSupportBundleSpecsWithNoURIs(t *testing.T) {
@@ -538,8 +547,7 @@ kind: Redactor
 spec:
   builtinRedactors:
     excludeFiles: ["other.log"]
-  redactors:
-    - removals: {values: [clientID]}
+--- {apiVersion: troubleshoot.sh/v1beta2, kind: Redactor, spec: {redactors: [{removals: {values: [clientID]}}]}}
 `)
 	viper.Set("redactors", []string{rules})
 	_, got, err := loadSpecs(context.Background(), []string{bundle}, testclient.NewSimpleClientset())
@@ -556,4 +564,39 @@ spec:
 	require.NoError(t, err)
 	require.Len(t, parsed.RedactorsV1Beta2, 1)
 	require.Equal(t, got.Spec, parsed.RedactorsV1Beta2[0].Spec)
+}
+
+func TestLoadSpecsRejectsInvalidRedactors(t *testing.T) {
+	const bundle = "apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle\n"
+	const header = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n"
+	const exclusion = header + "  builtinRedactors: {excludeFiles: ['*.log']}\n"
+	const invalid = exclusion + "---\n" + header + "  redactors: [{removals: {values: sensitive}}]\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(bundle + "---\n" + invalid))
+	}))
+	defer srv.Close()
+	for _, tc := range []struct{ name, spec, rules string }{
+		{"scalar exclusion", bundle, header + "  builtinRedactors: {excludeFiles: '*.log'}\n  redactors: [{removals: {values: [sensitive]}}]"},
+		{"malformed custom rule", bundle, invalid},
+		{"malformed YAML", bundle, exclusion + "---\n" + header + "  redactors: [sensitive"},
+		{"missing kind", bundle, exclusion + "---\napiVersion: troubleshoot.sh/v1beta2\nspec: {redactors: []}"},
+		{"empty source", bundle, "\n"},
+		{"embedded", bundle + "---\n" + invalid, ""},
+		{"explicit URL", bundle, srv.URL},
+		{"upstream", bundle + "spec:\n  uri: " + srv.URL, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			if tc.rules != "" {
+				if tc.rules != srv.URL {
+					tc.rules = testutils.ServeFromFilePath(t, tc.rules)
+				}
+				viper.Set("redactors", []string{tc.rules})
+			}
+			_, _, err := loadSpecs(t.Context(), []string{testutils.ServeFromFilePath(t, tc.spec)}, testclient.NewSimpleClientset())
+			require.ErrorContains(t, err, "Redactor")
+			require.NotContains(t, err.Error(), "sensitive")
+		})
+	}
 }

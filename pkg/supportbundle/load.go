@@ -30,17 +30,53 @@ func GetSupportBundleFromURI(bundleURI string) (*troubleshootv1beta2.SupportBund
 	return bundle, err
 }
 
-func loadBundleDocuments(bundleURI string) (*troubleshootv1beta2.SupportBundle, []string, error) {
+func loadBundleDocuments(bundleURI string) (*troubleshootv1beta2.SupportBundle, *troubleshootv1beta2.Redactor, error) {
 	content, err := LoadSupportBundleSpec(bundleURI)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "failed to load collector spec")
 	}
 	docs := util.SplitYAML(string(content))
-	bundle, err := ParseSupportBundle([]byte(docs[0]), true)
+	bundle, err := ParseSupportBundle([]byte(docs[0]), false)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "failed to parse collector")
 	}
-	return bundle, docs[1:], nil
+	rules, err := parseRedactorDocuments(docs[1:])
+	if err != nil {
+		return nil, nil, err
+	}
+	if rules == nil {
+		rules = &troubleshootv1beta2.Redactor{}
+	}
+	bundle, upstreamDocs := resolveBundleURI(bundle)
+	upstream, err := parseRedactorDocuments(upstreamDocs)
+	if err != nil {
+		return nil, nil, errors.Wrap(err, "invalid upstream redaction rules")
+	}
+	if upstream != nil {
+		// Only explicitly supplied specs may disable built-in redaction.
+		rules.Spec.Redactors = append(rules.Spec.Redactors, upstream.Spec.Redactors...)
+	}
+	return bundle, rules, nil
+}
+
+// Follow one reference and keep the documents accompanying the selected
+// bundle. A failure to load the bundle retains the original fallback.
+func resolveBundleURI(bundle *troubleshootv1beta2.SupportBundle) (*troubleshootv1beta2.SupportBundle, []string) {
+	if bundle.Spec.Uri == "" {
+		return bundle, nil
+	}
+	content, err := LoadSupportBundleSpec(bundle.Spec.Uri)
+	if err != nil {
+		klog.Errorf("failed to load upstream supportbundle, falling back")
+		return bundle, nil
+	}
+	docs := util.SplitYAML(string(content))
+	upstream, err := ParseSupportBundle([]byte(docs[0]), false)
+	if err != nil {
+		klog.Errorf("failed to parse upstream supportbundle, falling back")
+		return bundle, nil
+	}
+	return upstream, docs[1:]
 }
 
 // ParseSupportBundle parses a support bundle from a byte array into a SupportBundle object
@@ -82,25 +118,8 @@ func ParseSupportBundle(doc []byte, followURI bool) (*troubleshootv1beta2.Suppor
 
 	supportBundle, ok := obj.(*troubleshootv1beta2.SupportBundle)
 	if ok {
-		// check if there is a uri field and if so,
-		// use the upstream spec, otherwise fall back to
-		// what's defined in the current spec
-		if supportBundle.Spec.Uri != "" && followURI {
-			klog.V(1).Infof("using upstream reference: %+v\n", supportBundle.Spec.Uri)
-			upstreamSupportBundleContent, err := LoadSupportBundleSpec(supportBundle.Spec.Uri)
-			if err != nil {
-				klog.Errorf("failed to load upstream supportbundle, falling back")
-				return supportBundle, nil
-			}
-
-			multidocs := util.SplitYAML(string(upstreamSupportBundleContent))
-
-			upstreamSupportBundle, err := ParseSupportBundle([]byte(multidocs[0]), false)
-			if err != nil {
-				klog.Errorf("failed to parse upstream supportbundle, falling back")
-				return supportBundle, nil
-			}
-			return upstreamSupportBundle, nil
+		if followURI {
+			supportBundle, _ = resolveBundleURI(supportBundle)
 		}
 		return supportBundle, nil
 	}
@@ -325,9 +344,12 @@ func parseRedactorDocuments(docs []string) (*troubleshootv1beta2.Redactor, error
 		}
 		// Bundles may contain unrelated Kubernetes objects. Keep validation
 		// for every Troubleshoot document, including misspelled kinds.
-		var meta metav1.TypeMeta
+		var meta *metav1.TypeMeta
 		if err := yaml.Unmarshal([]byte(doc), &meta); err != nil {
-			return nil, errors.Wrapf(err, "failed to parse document %d", i+1)
+			return nil, errors.Errorf("failed to parse document %d: check the YAML syntax", i+1)
+		}
+		if meta == nil {
+			continue // Empty documents can contain comments.
 		}
 		if meta.Kind != "Redactor" && meta.APIVersion != "" &&
 			!strings.HasPrefix(meta.APIVersion, "troubleshoot.sh/") &&
@@ -336,7 +358,7 @@ func parseRedactorDocuments(docs []string) (*troubleshootv1beta2.Redactor, error
 		}
 		r, ok, err := toRedactGVK([]byte(doc))
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed to parse redactor from doc %d", i+1)
+			return nil, errors.Errorf("failed to parse redactor from doc %d: check apiVersion, kind and field types", i+1)
 		}
 		if !ok {
 			continue

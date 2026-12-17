@@ -183,8 +183,11 @@ func TestRedactResultArchive(t *testing.T) {
 		BuiltinRedactors: &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: []string{"logs.tar", "app.log"}},
 	})
 	require.NoError(t, err)
+	policy.StartReport()
 	require.NoError(t, RedactResultWithPolicy(dir, input, policy))
-	require.Empty(t, redact.GetRedactionList().SkippedBuiltinRedactors)
+	report := policy.FinishReport()
+	require.Empty(t, report.SkippedBuiltinRedactors)
+	require.Len(t, report.ByFile["app.log"], 1)
 	f, err := input.GetReader(dir, "logs.tar")
 	require.NoError(t, err)
 	defer f.Close()

@@ -81,7 +81,8 @@ func CollectSupportBundleFromSpec(
 	spec *troubleshootv1beta2.SupportBundleSpec, additionalRedactors *troubleshootv1beta2.Redactor, opts SupportBundleCreateOpts,
 ) (*SupportBundleResponse, error) {
 
-	// Each SDK call produces its own report, including calls with redaction disabled.
+	// Clear the legacy report and release cached regular expressions from
+	// previous calls. Uploads use their own scoped report below.
 	redact.ResetRedactionList()
 	resultsResponse := SupportBundleResponse{}
 
@@ -188,11 +189,13 @@ func CollectSupportBundleFromSpec(
 
 	// Select rules after merging so all paths to a file are known. Unlike a
 	// collector failure, a redaction failure must prevent archiving and upload.
+	policy.StartReport()
 	if opts.Redact {
 		if err := redactCollectorResults(ctx, bundlePath, result, policy, opts.Tokenize); err != nil {
 			return nil, errors.Wrap(err, "failed to redact collector results")
 		}
 	}
+	report := policy.FinishReport()
 
 	version, err := version.GetVersionFile()
 	if err != nil {
@@ -264,7 +267,7 @@ func CollectSupportBundleFromSpec(
 		return nil, errors.Wrap(err, "create bundle file")
 	}
 
-	fileUploaded, err := ProcessSupportBundleAfterCollection(spec, filename)
+	fileUploaded, err := processSupportBundleAfterCollection(spec, filename, report)
 	if err != nil {
 		if opts.FromCLI {
 			c := color.New(color.FgHiRed)
@@ -289,18 +292,11 @@ func CollectSupportBundleFromSpec(
 // collectors, analyzers and after collection steps. Input arguments are the URIs of the support bundle and redactor specs.
 // The support bundle is archived in the OS temp folder (os.TempDir()).
 func CollectSupportBundleFromURI(specURI string, redactorURIs []string, opts SupportBundleCreateOpts) (*SupportBundleResponse, error) {
-	supportBundle, docs, err := loadBundleDocuments(specURI)
+	supportBundle, additionalRedactors, err := loadBundleDocuments(specURI)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not bundle from URI")
 	}
 
-	additionalRedactors, err := parseRedactorDocuments(docs)
-	if err != nil {
-		return nil, err
-	}
-	if additionalRedactors == nil {
-		additionalRedactors = &troubleshootv1beta2.Redactor{}
-	}
 	redactors, err := GetRedactorSpecFromURIs(redactorURIs)
 	if err != nil {
 		return nil, err
@@ -312,11 +308,15 @@ func CollectSupportBundleFromURI(specURI string, redactorURIs []string, opts Sup
 
 // ProcessSupportBundleAfterCollection performs the after collection actions, like Callbacks and sending the archive to a remote server.
 func ProcessSupportBundleAfterCollection(spec *troubleshootv1beta2.SupportBundleSpec, archivePath string) (bool, error) {
+	return processSupportBundleAfterCollection(spec, archivePath, redact.GetRedactionList())
+}
+
+func processSupportBundleAfterCollection(spec *troubleshootv1beta2.SupportBundleSpec, archivePath string, report redact.RedactionList) (bool, error) {
 	fileUploaded := false
 	if len(spec.AfterCollection) > 0 {
 		for _, ac := range spec.AfterCollection {
 			if ac.UploadResultsTo != nil {
-				if err := uploadSupportBundle(ac.UploadResultsTo, archivePath); err != nil {
+				if err := uploadSupportBundle(ac.UploadResultsTo, archivePath, report); err != nil {
 					return false, errors.Wrap(err, "failed to upload support bundle")
 				} else {
 					fileUploaded = true

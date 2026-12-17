@@ -25,6 +25,16 @@ import (
 
 var decoder runtime.Decoder
 
+// ErrInvalidRedactor marks failures that must not be treated as an optional
+// spec when the caller is collecting a bundle with explicit redaction rules.
+var ErrInvalidRedactor = errors.New("invalid Redactor input")
+
+func redactorError(document int, reason string) error {
+	// A decode error or the raw document can contain the literal being masked.
+	return types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES,
+		errors.Wrapf(ErrInvalidRedactor, "document %d: %s", document, reason))
+}
+
 func init() {
 	// Allow serializing Secrets and ConfigMaps
 	_ = v1.AddToScheme(scheme.Scheme)
@@ -47,6 +57,11 @@ type LoadOptions struct {
 	// Strict fails on the first invalid document. Otherwise invalid documents
 	// are generally skipped. See PreflightsOnly for the empty-result case.
 	Strict bool
+
+	// StrictRedactors rejects unreadable YAML and invalid Redactors in
+	// explicitly supplied bundles without enforcing strict decoding for
+	// other kinds. Discovery and preflight loading remain best effort.
+	StrictRedactors bool
 
 	// Client is the kubernetes client used for resolving v1beta3 StringOrValueFrom fields
 	// If not provided, v1beta3 specs with secretKeyRef will fail to load
@@ -93,11 +108,12 @@ func LoadSpecs(ctx context.Context, opt LoadOptions) (*TroubleshootKinds, error)
 	}
 
 	l := specLoader{
-		strict:         opt.Strict,
-		client:         opt.Client,
-		namespace:      namespace,
-		ctx:            ctx,
-		preflightsOnly: opt.PreflightsOnly,
+		strict:          opt.Strict,
+		strictRedactors: opt.StrictRedactors,
+		client:          opt.Client,
+		namespace:       namespace,
+		ctx:             ctx,
+		preflightsOnly:  opt.PreflightsOnly,
 	}
 
 	return l.loadFromStrings(opt.RawSpecs...)
@@ -193,11 +209,12 @@ func NewTroubleshootKinds() *TroubleshootKinds {
 }
 
 type specLoader struct {
-	strict         bool
-	client         kubernetes.Interface
-	namespace      string
-	ctx            context.Context
-	preflightsOnly bool
+	strict          bool
+	strictRedactors bool
+	client          kubernetes.Interface
+	namespace       string
+	ctx             context.Context
+	preflightsOnly  bool
 }
 
 // loadFromStrings accepts a list of strings (exploded) which should be yaml documents
@@ -213,7 +230,7 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 	// 2. Go through each document to see if it is a configmap, secret or troubleshoot kind
 	// For secrets and configmaps, extract support bundle, redactor or preflight specs
 	// For troubleshoot kinds, pass them through
-	for _, rawDoc := range multiRawDocs {
+	for index, rawDoc := range multiRawDocs {
 		if rawDoc == "" {
 			continue
 		}
@@ -222,6 +239,17 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 
 		err := yaml.Unmarshal([]byte(rawDoc), &parsed)
 		if err != nil {
+			if l.strictRedactors {
+				// An unkeyed Secret or ConfigMap argument can include arbitrary
+				// values alongside specs. A scalar value isn't a manifest.
+				var value any
+				if !l.strict && yaml.Unmarshal([]byte(rawDoc), &value) == nil {
+					if _, object := value.(map[string]any); !object {
+						continue
+					}
+				}
+				return nil, redactorError(index+1, "check YAML syntax and document fields")
+			}
 			if !l.strict {
 				continue
 			}
@@ -232,6 +260,9 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 			// Extract specs from configmap or secret
 			obj, _, err := decoder.Decode([]byte(rawDoc), nil, nil)
 			if err != nil {
+				if l.strictRedactors {
+					return nil, redactorError(index+1, "cannot decode Secret or ConfigMap")
+				}
 				if !l.strict {
 					continue
 				}
@@ -260,6 +291,8 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 		} else if parsed.APIVersion == constants.Troubleshootv1beta3Kind || parsed.APIVersion == constants.Troubleshootv1beta2Kind || parsed.APIVersion == constants.Troubleshootv1beta1Kind {
 			// If it's not a configmap or secret, just append it to the splitdocs
 			splitdocs = append(splitdocs, rawDoc)
+		} else if l.strictRedactors && parsed.Kind == "Redactor" {
+			return nil, redactorError(index+1, "check apiVersion")
 		} else {
 			klog.V(2).Infof("Skip loading %q kind", parsed.Kind)
 		}
@@ -276,6 +309,9 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 		// Check if this is a v1beta3 spec
 		var parsed parsedDoc
 		err := yaml.Unmarshal([]byte(doc), &parsed)
+		if err != nil && l.strictRedactors {
+			return nil, redactorError(index+1, "check YAML syntax and document fields")
+		}
 		// Helm output can include support bundles alongside preflights. Avoid
 		// resolving references or fetching additional specs for unrelated kinds.
 		if err == nil && l.preflightsOnly && parsed.Kind != "Preflight" && parsed.Kind != "HostPreflight" {
@@ -324,6 +360,9 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 			}
 		}
 		if err != nil {
+			if l.strictRedactors && (parsed.Kind == "Redactor" || parsed.Kind == "" || runtime.IsNotRegisteredError(err)) {
+				return nil, redactorError(index+1, "check kind and field types")
+			}
 			if v3Preflight {
 				kinds.SkippedPreflights = stderrors.Join(kinds.SkippedPreflights, err)
 			}

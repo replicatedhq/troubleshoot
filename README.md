@@ -52,7 +52,7 @@ By default, built-in redactors run on every collected file. If you have verified
 The [example Redactor](examples/redact/builtin-exclusions.yaml) skips built-ins for `myapp/loki-export/*.log` and masks customer IDs in those logs. To try it with your collector spec, run `kubectl support-bundle ./support-bundle.yaml --redactors ./examples/redact/builtin-exclusions.yaml`. Inspect the resulting files before sharing the bundle.
 
 - Use `/` as the path separator. As with `fileSelector`, `*` matches one path component and `**` can cross directories.
-- Exclusions from explicitly supplied Redactor specs are combined. Specs discovered by cluster label can add custom rules but cannot disable built-ins.
+- Exclusions from explicitly supplied Redactor specs are combined. Redactors discovered by cluster label or loaded through a SupportBundle's `spec.uri` can add custom rules but cannot disable built-ins.
 - For symlinked files, every name must match an exclusion. Built-in rules still run on files reachable through directory symlinks and inside nested archives. As before, custom file selectors require a bundle without directory symlinks.
 - The redaction report lists skipped paths under `skippedBuiltinRedactors`. The field is omitted when no files skipped built-ins.
 

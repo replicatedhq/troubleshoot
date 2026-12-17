@@ -1,13 +1,17 @@
 package supportbundle
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/replicatedhq/troubleshoot/internal/testutils"
 	analyzer "github.com/replicatedhq/troubleshoot/pkg/analyze"
+	v1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/redact"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
@@ -38,8 +42,10 @@ spec:
   builtinRedactors: {excludeFiles: ["host-collectors/copy/*.log"]}
 `
 	t.Cleanup(redact.ResetRedactionList)
+	upstream := testutils.ServeFromFilePath(t, bundle+"---\n"+exclusion+"---\n"+rules)
 	for _, tc := range []struct {
 		name      string
+		upstream  string
 		embedded  string
 		redactors []string
 		excluded  bool
@@ -48,6 +54,10 @@ spec:
 	}{
 		{name: "separate URIs", redactors: []string{rules, exclusion}, excluded: true, want: "password=original; ***HIDDEN***\n"},
 		{name: "multi-document URI", redactors: []string{exclusion + "--- # custom rules\r\n" + rules}, excluded: true, want: "password=original; ***HIDDEN***\n"},
+		{name: "inline document", redactors: []string{exclusion + "--- {apiVersion: troubleshoot.sh/v1beta2, kind: Redactor, spec: {redactors: [{removals: {values: [clientID]}}]}}"}, excluded: true, want: "password=original; ***HIDDEN***\n"},
+		{name: "upstream custom rule with local exclusion", upstream: upstream, embedded: "---\n" + exclusion, excluded: true, want: "password=original; ***HIDDEN***\n"},
+		{name: "upstream cannot exclude", upstream: upstream, want: "password=***HIDDEN***; ***HIDDEN***\n"},
+		{name: "invalid upstream rule", upstream: testutils.ServeFromFilePath(t, bundle+"---\napiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec: {redactors: invalid}"), embedded: "---\n" + exclusion, wantErr: "failed to parse redactor"},
 		{name: "embedded", embedded: "---\n" + exclusion + "---\n" + rules, excluded: true, want: "password=original; ***HIDDEN***\n"},
 		{name: "unrelated document", embedded: "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: other}\n---\n" + rules, want: "password=***HIDDEN***; ***HIDDEN***\n"},
 		{name: "default", redactors: []string{rules}, want: "password=***HIDDEN***; ***HIDDEN***\n"},
@@ -66,7 +76,11 @@ spec:
 				Redact:               true,
 				OutputPath:           filepath.Join(t.TempDir(), "bundle.tar.gz"),
 			}
-			resp, err := CollectSupportBundleFromURI(testutils.ServeFromFilePath(t, bundle+tc.embedded), uris, opts)
+			spec := bundle
+			if tc.upstream != "" {
+				spec = fmt.Sprintf("apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle\nspec: {uri: %q}\n", tc.upstream)
+			}
+			resp, err := CollectSupportBundleFromURI(testutils.ServeFromFilePath(t, spec+tc.embedded), uris, opts)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				require.NoFileExists(t, opts.OutputPath)
@@ -87,4 +101,54 @@ spec:
 			}
 		})
 	}
+}
+
+func TestUploadRedactionReportOverlappingBundles(t *testing.T) {
+	t.Cleanup(redact.ResetRedactionList)
+	dir := t.TempDir()
+	collect := func(name string, upload *v1beta2.ResultRequest) error {
+		path := filepath.Join(dir, name+".log")
+		if err := os.WriteFile(path, []byte("clientID\n"), 0600); err != nil {
+			return err
+		}
+		spec := &v1beta2.SupportBundleSpec{
+			HostCollectors:  []*v1beta2.HostCollect{{HostCopy: &v1beta2.HostCopy{Path: path}}},
+			AfterCollection: []*v1beta2.AfterCollection{{UploadResultsTo: upload}},
+		}
+		rules := &v1beta2.Redactor{Spec: v1beta2.RedactorSpec{
+			BuiltinRedactors: &v1beta2.BuiltinRedactors{ExcludeFiles: []string{"host-collectors/copy/*.log"}},
+			Redactors:        []*v1beta2.Redact{{Name: name, Removals: v1beta2.Removals{Values: []string{"clientID"}}}},
+		}}
+		_, err := CollectSupportBundleFromSpec(spec, rules, SupportBundleCreateOpts{
+			KubernetesRestConfig: &rest.Config{}, ProgressChan: make(chan interface{}, 10),
+			Redact: true, OutputPath: filepath.Join(dir, name+".tar.gz"),
+		})
+		return err
+	}
+	reports := make(chan redact.RedactionList, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/archive" {
+			// Complete a second SDK call between the first archive and its report.
+			if err := collect("other", nil); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+			return
+		}
+		var body struct{ Redactions redact.RedactionList }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		reports <- body.Redactions
+	}))
+	defer srv.Close()
+	require.NoError(t, collect("first", &v1beta2.ResultRequest{Method: "PUT", URI: srv.URL + "/archive", RedactURI: srv.URL + "/report"}))
+	require.Len(t, reports, 1)
+	report := <-reports
+	const file = "host-collectors/copy/first.log"
+	require.Equal(t, []string{file}, report.SkippedBuiltinRedactors)
+	require.Len(t, report.ByFile, 1)
+	require.Len(t, report.ByFile[file], 1)
+	require.Len(t, report.ByRedactor, 1)
+	require.Equal(t, report.ByFile[file], report.ByRedactor["first.literal.0"])
 }

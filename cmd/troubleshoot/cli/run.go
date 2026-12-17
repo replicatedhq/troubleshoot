@@ -339,8 +339,11 @@ func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.Troublesh
 			klog.Warningf("unable to load support bundle from URI: %q: %v", s.Spec.Uri, err)
 			continue
 		}
-		k, err := loader.LoadSpecs(ctx, loader.LoadOptions{RawSpec: string(rawSpec)})
+		k, err := loader.LoadSpecs(ctx, loader.LoadOptions{RawSpec: string(rawSpec), StrictRedactors: true})
 		if err != nil {
+			if errors.Is(err, loader.ErrInvalidRedactor) {
+				return err
+			}
 			// add back original spec
 			moreKinds.SupportBundlesV1Beta2 = append(moreKinds.SupportBundlesV1Beta2, s)
 			klog.Warningf("unable to load spec: %v", err)
@@ -356,7 +359,12 @@ func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.Troublesh
 
 		// finally append the uri spec
 		moreKinds.SupportBundlesV1Beta2 = append(moreKinds.SupportBundlesV1Beta2, k.SupportBundlesV1Beta2...)
-
+		// A referenced bundle can add custom rules, but only explicitly
+		// supplied specs may disable built-in redaction.
+		for _, r := range k.RedactorsV1Beta2 {
+			r.Spec.BuiltinRedactors = nil
+			kinds.RedactorsV1Beta2 = append(kinds.RedactorsV1Beta2, r)
+		}
 	}
 
 	kinds.SupportBundlesV1Beta2 = moreKinds.SupportBundlesV1Beta2
@@ -383,7 +391,7 @@ func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) 
 	if !viper.GetBool("no-uri") {
 		err := loadSupportBundleSpecsFromURIs(ctx, kinds)
 		if err != nil {
-			klog.Warningf("unable to load support bundles from URIs: %v", err)
+			return nil, nil, errors.Wrap(err, "unable to load support bundles from URIs")
 		}
 	}
 
