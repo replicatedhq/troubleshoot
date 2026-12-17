@@ -1,0 +1,23 @@
+pkg/preflight/cluster_resource_test.go
+  s_987ff472e3374f::t_6248c962628b61 63-64
+  s_987ff472e3374f::t_c79d3e1f8b5aee 1-14,16-47,50-58,62,65-68,70-72,76,79,83-91
+  s_987ff472e3374f::t_73695ff0af5fac 15,48-49,59-61,69,73-75,77-78,80-82
+pkg/analyze/kube_resource.go
+  s_987ff472e3374f::t_5c249148313c74 328-330,334,336-344,346
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "09cb22cf907009d64c852c7d51a62400a3374ea9",
+  "prompts": {},
+  "sessions": {
+    "s_987ff472e3374f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a285d1-2d08-7243-8876-d72f1d68ce0b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
