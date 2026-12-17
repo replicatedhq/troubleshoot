@@ -625,6 +625,80 @@ spec:
 	}
 }
 
+func TestClusterResourceLocalComparison(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "version.yaml"), []byte("version: v1"), 0600))
+	cronjobs := filepath.Join(dir, "cluster-resources", "cronjobs")
+	require.NoError(t, os.MkdirAll(cronjobs, 0700))
+	data := []byte(`{"items":[
+		{"metadata":{"name":"backup"},"spec":{"schedule":"@daily"}},
+		{"metadata":{"name":"restore"},"spec":{"startingDeadlineSeconds":600}}
+	]}`)
+	require.NoError(t, os.WriteFile(filepath.Join(cronjobs, "default.json"), data, 0600))
+
+	specs, _, err := parseAnalyzers(`apiVersion: troubleshoot.sh/v1beta2
+kind: Analyzer
+spec:
+  analyzers:
+    - clusterResource:
+        checkName: Backup deadline
+        kind: CronJob
+        name: backup
+        yamlPath: spec.startingDeadlineSeconds
+        strict: true
+        outcomes:
+          - pass: {when: "<= 600", message: ok}
+          - fail: {message: too late}
+    - clusterResource:
+        checkName: Restore deadline
+        kind: CronJob
+        name: restore
+        yamlPath: spec.startingDeadlineSeconds
+        outcomes:
+          - pass: {when: "<= 600", message: ok}
+          - fail: {message: too late}
+`)
+	require.NoError(t, err)
+	results, err := AnalyzeLocal(t.Context(), dir, specs, nil)
+	require.NoError(t, err)
+	require.Len(t, results, 2)
+	require.Equal(t, "Backup deadline", results[0].Title)
+	require.True(t, results[0].Strict)
+	require.True(t, results[0].IsFail)
+	require.Contains(t, results[0].Message, "spec.startingDeadlineSeconds")
+	require.Contains(t, results[0].Message, "missing or null")
+	require.Equal(t, "Restore deadline", results[1].Title)
+	require.True(t, results[1].IsPass)
+	require.Equal(t, "ok", results[1].Message)
+}
+
+func TestClusterResourceNullComparison(t *testing.T) {
+	get := func(string) ([]byte, error) {
+		return []byte(`{"items":[{"metadata":{"name":"backup"},"spec":{"startingDeadlineSeconds":null}}]}`), nil
+	}
+	pass := &troubleshootv1beta2.Outcome{Pass: &troubleshootv1beta2.SingleOutcome{Message: "ok"}}
+	check := &troubleshootv1beta2.ClusterResource{
+		Kind: "CronJob", Name: "backup", YamlPath: "spec.startingDeadlineSeconds",
+		Outcomes: []*troubleshootv1beta2.Outcome{
+			{Fail: &troubleshootv1beta2.SingleOutcome{When: "> 600", Message: "too late"}},
+			pass,
+		},
+	}
+	a := &AnalyzeClusterResource{analyzer: check}
+	results, err := a.Analyze(get, nil)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.True(t, results[0].IsFail)
+	require.Contains(t, results[0].Message, "missing or null")
+
+	// An unconditional outcome does not need a numeric value.
+	check.Outcomes = []*troubleshootv1beta2.Outcome{pass}
+	results, err = a.Analyze(get, nil)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.True(t, results[0].IsPass)
+}
+
 func TestClusterResourceQuantityOutcomes(t *testing.T) {
 	const data = `{"items":[{"metadata":{"name":"defaults"},"spec":{"limits":[{"default":{"cpu":"100m"}}]}}]}`
 	get := func(path string) ([]byte, error) {

@@ -330,6 +330,12 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 	} else {
 		// fall through to comparing from the when key
 		result, err := analyzeWhenField(actual, outcomes, a.Title())
+		// A missing leaf and an explicit null both resolve to nil. Report a
+		// failed check only if an outcome actually tried to compare the value.
+		if err != nil && actual == nil {
+			message := fmt.Sprintf("Field %q is missing or null on %s %q", analyzer.YamlPath, analyzer.Kind, analyzer.Name)
+			return clusterResourceFailure(a.Title(), message), nil
+		}
 		if err != nil {
 			return nil, err
 		}
