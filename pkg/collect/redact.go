@@ -65,6 +65,17 @@ func isRedactionArchive(name string) bool {
 	return filepath.Ext(name) == ".tar" || filepath.Ext(name) == ".tgz" || strings.HasSuffix(name, ".tar.gz")
 }
 
+// savePodLogs links either <pod>/<container>.log or <pod>.log, optionally
+// prefixed by a collector name. It uses the same layout for previous logs.
+func isPodLogAlias(file, name string) bool {
+	pod := filepath.Base(filepath.Dir(file))
+	log := filepath.Base(file)
+	base := filepath.Base(name)
+	return strings.HasSuffix("/"+filepath.ToSlash(name), "/"+pod+"/"+log) ||
+		base == pod+".log" ||
+		(strings.HasSuffix(log, "-previous.log") && base == pod+"-previous.log")
+}
+
 // SymLinkResult shares a slice between all names of an in-memory file.
 // Group by backing storage so equal contents in independent files stay separate.
 func memoryRedactionTargets(input CollectorResult, hasExclusions bool) map[string]redactionTarget {
@@ -91,21 +102,24 @@ func memoryRedactionTargets(input CollectorResult, hasExclusions bool) map[strin
 	for _, names := range groups {
 		slices.Sort(names)
 		i := slices.IndexFunc(names, func(name string) bool { return strings.HasPrefix(filepath.ToSlash(name), podLogs) })
-		// Without exclusions only pod logs need alias matching. Other
-		// callers can reuse a buffer for independently selected files.
-		if !hasExclusions && i < 0 {
-			for _, name := range names {
-				targets[name] = redactionTarget{data: input[name]}
-			}
-			continue
-		}
-		if archive := slices.IndexFunc(names, isRedactionArchive); archive >= 0 {
+		if archive := slices.IndexFunc(names, isRedactionArchive); hasExclusions && archive >= 0 {
 			i = archive
 		}
 		if i > 0 {
 			names[0], names[i] = names[i], names[0]
 		}
-		targets[names[0]] = redactionTarget{data: input[names[0]], aliases: names[1:]}
+		file := names[0]
+		target := redactionTarget{data: input[file]}
+		for _, name := range names[1:] {
+			// Without exclusions a reused buffer does not establish an alias
+			// unless the paths match the pod log collector's layout.
+			if hasExclusions || (i >= 0 && isPodLogAlias(file, name)) {
+				target.aliases = append(target.aliases, name)
+			} else {
+				targets[name] = redactionTarget{data: input[name]}
+			}
+		}
+		targets[file] = target
 	}
 	return targets
 }

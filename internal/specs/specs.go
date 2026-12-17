@@ -89,6 +89,7 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 		ctx = context.Background()
 	}
 
+	kinds := loader.NewTroubleshootKinds()
 	allURLSpecs := loader.NewTroubleshootKinds()
 	redactorSpecs := loader.NewTroubleshootKinds()
 	loadOptions := loader.LoadOptions{
@@ -111,7 +112,8 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 		}
 	}
 	for i, v := range sources {
-		redactorOnly := i >= len(args)
+		requestedRedactor := slices.Contains(redactors, v)
+		fromURL := false
 		var rawSpecs []string
 		if strings.HasPrefix(v, "secret/") {
 			// format secret/namespace-name/secret-name[/data-key]
@@ -215,61 +217,66 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 				}
 				rawURLSpec, err = downloadFromHttpURL(ctx, v, headers)
 				if err != nil {
-					if slices.Contains(redactors, v) {
+					if requestedRedactor {
 						return nil, redactorDownloadError(parsedURL.Host, err)
 					}
 					fmt.Println(color.YellowString("failed to download spec from URI %q: %v\n", v, err))
 					continue
 				}
-				if preflightsOnly || redactorOnly {
-					// Keep URL inputs in argument order alongside files and stdin.
-					rawSpecs = append(rawSpecs, rawURLSpec)
-				} else {
-					// load URL spec first to remove URI key from the spec
-					urlLoadOptions := loadOptions
-					urlLoadOptions.RawSpecs = []string{rawURLSpec}
-					urlSpec, err := loader.LoadSpecs(ctx, urlLoadOptions)
-					if err != nil {
-						if errors.Is(err, loader.ErrInvalidRedactor) || slices.Contains(redactors, v) {
-							return nil, err
-						}
-						fmt.Println(color.YellowString("failed to load spec from URI %q: %v\n", v, err))
-						continue
-					}
-					// remove URI key from the spec if any
-					for i := range urlSpec.SupportBundlesV1Beta2 {
-						urlSpec.SupportBundlesV1Beta2[i].Spec.Uri = ""
-					}
-
-					allURLSpecs.Add(urlSpec)
-				}
+				rawSpecs = append(rawSpecs, rawURLSpec)
+				fromURL = true
 			}
 		}
-		if !redactorOnly {
+		if preflightsOnly {
+			// Preflights use one batch to preserve their order and partial errors.
 			loadOptions.RawSpecs = append(loadOptions.RawSpecs, rawSpecs...)
 			continue
 		}
-
-		// A redactor-only source must supply rules, even if another source
-		// already did. Ignore any collectors packaged alongside the rules.
-		rules, err := loader.LoadRedactors(rawSpecs...)
-		if err != nil {
-			return nil, err
+		if i >= len(args) {
+			// Ignore any collectors packaged with a redactor-only input.
+			rules, err := loader.LoadRedactors(rawSpecs...)
+			if err != nil {
+				return nil, err
+			}
+			if len(rules.RedactorsV1Beta2) == 0 {
+				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, loader.ErrInvalidRedactor)
+			}
+			redactorSpecs.Add(rules)
+			continue
 		}
-		if len(rules.RedactorsV1Beta2) == 0 {
+
+		// Parse each positional input once. An empty --redactors source
+		// must not be hidden by a valid document from another input.
+		loadOptions.RawSpecs = rawSpecs
+		source, err := loader.LoadSpecs(ctx, loadOptions)
+		if err != nil {
+			if !fromURL || requestedRedactor || errors.Is(err, loader.ErrInvalidRedactor) {
+				return nil, err
+			}
+			fmt.Println(color.YellowString("failed to load spec from URI %q: %v\n", v, err))
+			continue
+		}
+		if requestedRedactor && source.IsEmpty() {
 			return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, loader.ErrInvalidRedactor)
 		}
-		redactorSpecs.Add(rules)
+		if fromURL {
+			// Never follow a second URI from a downloaded bundle.
+			for i := range source.SupportBundlesV1Beta2 {
+				source.SupportBundlesV1Beta2[i].Spec.Uri = ""
+			}
+			allURLSpecs.Add(source)
+		} else {
+			kinds.Add(source)
+		}
 	}
 
-	kinds, err := loader.LoadSpecs(ctx, loadOptions)
-	if err != nil {
-		return nil, err
+	if preflightsOnly {
+		return loader.LoadSpecs(ctx, loadOptions)
 	}
 	kinds.Add(allURLSpecs)
 	kinds.Add(redactorSpecs)
 
-	if !preflightsOnly && vp.GetBool("load-cluster-specs") {
+	if vp.GetBool("load-cluster-specs") {
 		clusterKinds, err := LoadFromCluster(ctx, client, vp.GetStringSlice("selector"), vp.GetString("namespace"))
 		if err != nil {
 			if kinds.IsEmpty() {

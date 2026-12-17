@@ -169,14 +169,18 @@ func TestRedactResultSymlinkTargetOnce(t *testing.T) {
 func TestRedactResultSharedBuffer(t *testing.T) {
 	redact.ResetRedactionList()
 	t.Cleanup(redact.ResetRedactionList)
-	buf := []byte("customer")
-	input := CollectorResult{"a.log": buf, "b.log": buf}
-	require.NoError(t, RedactResult("", input, []*troubleshootv1beta2.Redact{{
-		FileSelector: troubleshootv1beta2.FileSelector{File: "b.log"},
-		Removals:     troubleshootv1beta2.Removals{Values: []string{"customer"}},
-	}}))
-	require.Equal(t, "customer", string(input["a.log"]))
-	require.Equal(t, "***HIDDEN***", string(input["b.log"]))
+	buf := []byte("customer account")
+	const podLog = "cluster-resources/pods/logs/default/example/server.log"
+	input := CollectorResult{"a.log": buf, "b.log": buf, podLog: buf}
+	require.NoError(t, input.SymLinkResult("", "/example.log", podLog))
+	require.NoError(t, RedactResult("", input, []*troubleshootv1beta2.Redact{
+		{FileSelector: troubleshootv1beta2.FileSelector{File: "b.log"}, Removals: troubleshootv1beta2.Removals{Values: []string{"customer"}}},
+		{FileSelector: troubleshootv1beta2.FileSelector{File: "example.log"}, Removals: troubleshootv1beta2.Removals{Values: []string{"account"}}},
+	}))
+	require.Equal(t, "customer account", string(input["a.log"]))
+	require.Equal(t, "***HIDDEN*** account", string(input["b.log"]))
+	require.Equal(t, "customer ***HIDDEN***", string(input[podLog]))
+	require.Equal(t, string(input[podLog]), string(input["/example.log"]))
 	require.Len(t, redact.GetRedactionList().ByFile["b.log"], 1)
 }
 

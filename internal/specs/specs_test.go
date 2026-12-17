@@ -267,6 +267,20 @@ spec:
 	require.Equal(t, []string{"logs/*.log"}, rules.Spec.BuiltinRedactors.ExcludeFiles)
 }
 
+func TestEmptyOverlappingRedactorSource(t *testing.T) {
+	bundle := testutils.ServeFromFilePath(t, "apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle")
+	empty := testutils.ServeFromFilePath(t, "")
+	vp := viper.New()
+	vp.Set("redactors", []string{bundle})
+	kinds, err := LoadFromCLIArgs(t.Context(), nil, []string{bundle}, vp)
+	require.NoError(t, err)
+	require.Len(t, kinds.SupportBundlesV1Beta2, 1)
+
+	vp.Set("redactors", []string{empty})
+	_, err = LoadFromCLIArgs(t.Context(), nil, []string{bundle, empty}, vp)
+	require.ErrorIs(t, err, loader.ErrInvalidRedactor)
+}
+
 func TestRedactorDownloadError(t *testing.T) {
 	const source = "https://user:password@rules.example.com/private/rules?token=secret"
 	vp := viper.New()
