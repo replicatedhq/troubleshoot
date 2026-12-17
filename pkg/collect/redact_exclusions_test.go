@@ -114,26 +114,45 @@ func TestBuiltinExclusionsRequireAllAliases(t *testing.T) {
 	}
 }
 
-func TestBuiltinExclusionsUnnamedLogs(t *testing.T) {
+func TestPodLogAliasSelectors(t *testing.T) {
 	t.Cleanup(redact.ResetRedactionList)
 	const file = "cluster-resources/pods/logs/default/example/server.log"
 	const alias = "example/server.log"
-	for _, dir := range []string{"", t.TempDir()} {
-		input := NewResult()
-		require.NoError(t, input.SaveResult(dir, file, strings.NewReader("password=original; clientID; legacy")))
-		require.NoError(t, input.SymLinkResult(dir, "/"+alias, file))
-		require.NoError(t, input.SymLinkResult(dir, "app/"+alias, file))
-		policy, err := redact.NewPolicy(v1beta2.RedactorSpec{
-			BuiltinRedactors: &v1beta2.BuiltinRedactors{ExcludeFiles: []string{"cluster-resources/**", alias, "app/**"}},
-			Redactors: []*v1beta2.Redact{
-				{FileSelector: v1beta2.FileSelector{File: alias}, Removals: v1beta2.Removals{Values: []string{"clientID"}}},
-				{FileSelector: v1beta2.FileSelector{File: "/" + alias}, Removals: v1beta2.Removals{Values: []string{"legacy"}}},
-			},
-		})
-		require.NoError(t, err)
-		require.NoError(t, RedactResultWithPolicy(dir, input, policy))
-		requireResultContents(t, input, dir, "/"+alias, "password=original; ***HIDDEN***; ***HIDDEN***")
-		require.Equal(t, []string{"app/" + alias, file, alias}, policy.FinishReport().SkippedBuiltinRedactors)
+	for _, tc := range []struct {
+		name     string
+		builtins *v1beta2.BuiltinRedactors
+		want     string
+		skipped  []string
+	}{
+		{name: "defaults", want: "password=***HIDDEN***; ***HIDDEN***; ***HIDDEN***"},
+		{
+			name:     "excluded",
+			builtins: &v1beta2.BuiltinRedactors{ExcludeFiles: []string{"cluster-resources/**", alias, "app/**"}},
+			want:     "password=original; ***HIDDEN***; ***HIDDEN***",
+			skipped:  []string{"app/" + alias, file, alias},
+		},
+	} {
+		for storage, dir := range map[string]string{"memory": "", "disk": t.TempDir()} {
+			t.Run(tc.name+"/"+storage, func(t *testing.T) {
+				input := NewResult()
+				require.NoError(t, input.SaveResult(dir, file, strings.NewReader("password=original; clientID; legacy")))
+				require.NoError(t, input.SymLinkResult(dir, "/"+alias, file))
+				require.NoError(t, input.SymLinkResult(dir, "app/"+alias, file))
+				policy, err := redact.NewPolicy(v1beta2.RedactorSpec{
+					BuiltinRedactors: tc.builtins,
+					Redactors: []*v1beta2.Redact{
+						{FileSelector: v1beta2.FileSelector{File: alias}, Removals: v1beta2.Removals{Values: []string{"clientID"}}},
+						{FileSelector: v1beta2.FileSelector{File: "/" + alias}, Removals: v1beta2.Removals{Values: []string{"legacy"}}},
+					},
+				})
+				require.NoError(t, err)
+				require.NoError(t, RedactResultWithPolicy(dir, input, policy))
+				for _, name := range []string{file, "/" + alias, "app/" + alias} {
+					requireResultContents(t, input, dir, name, tc.want)
+				}
+				require.Equal(t, tc.skipped, policy.FinishReport().SkippedBuiltinRedactors)
+			})
+		}
 	}
 }
 

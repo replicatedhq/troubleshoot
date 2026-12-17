@@ -98,12 +98,20 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 		StrictRedactors: !preflightsOnly,
 	}
 
-	sources := args
+	// A positional source already supplies its embedded redactors. Load it
+	// once as a bundle, then add only previously unseen --redactors inputs.
+	sources := slices.Clone(args)
+	var redactors []string
 	if !preflightsOnly {
-		sources = slices.Concat(args, vp.GetStringSlice("redactors"))
+		redactors = vp.GetStringSlice("redactors")
+		for _, source := range redactors {
+			if !slices.Contains(sources, source) {
+				sources = append(sources, source)
+			}
+		}
 	}
 	for i, v := range sources {
-		explicitRedactor := i >= len(args)
+		redactorOnly := i >= len(args)
 		var rawSpecs []string
 		if strings.HasPrefix(v, "secret/") {
 			// format secret/namespace-name/secret-name[/data-key]
@@ -207,13 +215,13 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 				}
 				rawURLSpec, err = downloadFromHttpURL(ctx, v, headers)
 				if err != nil {
-					if explicitRedactor {
+					if slices.Contains(redactors, v) {
 						return nil, redactorDownloadError(parsedURL.Host, err)
 					}
 					fmt.Println(color.YellowString("failed to download spec from URI %q: %v\n", v, err))
 					continue
 				}
-				if preflightsOnly || explicitRedactor {
+				if preflightsOnly || redactorOnly {
 					// Keep URL inputs in argument order alongside files and stdin.
 					rawSpecs = append(rawSpecs, rawURLSpec)
 				} else {
@@ -221,10 +229,10 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 					urlLoadOptions := loadOptions
 					urlLoadOptions.RawSpecs = []string{rawURLSpec}
 					urlSpec, err := loader.LoadSpecs(ctx, urlLoadOptions)
-					if errors.Is(err, loader.ErrInvalidRedactor) {
-						return nil, err
-					}
 					if err != nil {
+						if errors.Is(err, loader.ErrInvalidRedactor) || slices.Contains(redactors, v) {
+							return nil, err
+						}
 						fmt.Println(color.YellowString("failed to load spec from URI %q: %v\n", v, err))
 						continue
 					}
@@ -237,12 +245,12 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 				}
 			}
 		}
-		if !explicitRedactor {
+		if !redactorOnly {
 			loadOptions.RawSpecs = append(loadOptions.RawSpecs, rawSpecs...)
 			continue
 		}
 
-		// A --redactors source must supply rules, even if another source
+		// A redactor-only source must supply rules, even if another source
 		// already did. Ignore any collectors packaged alongside the rules.
 		rules, err := loader.LoadRedactors(rawSpecs...)
 		if err != nil {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -231,6 +232,41 @@ spec:
 	require.Len(t, specs.HostCollectorsV1Beta2, 1)
 }
 
+func TestOverlappingRedactorSources(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, `apiVersion: troubleshoot.sh/v1beta2
+kind: SupportBundle
+---
+apiVersion: troubleshoot.sh/v1beta2
+kind: Redactor
+spec:
+  builtinRedactors: {excludeFiles: ["logs/*.log"]}
+  redactors: [{name: embedded, removals: {values: [clientID]}}]
+`)
+	}))
+	defer server.Close()
+	extra := testutils.ServeFromFilePath(t, `apiVersion: troubleshoot.sh/v1beta2
+kind: Redactor
+spec:
+  redactors: [{name: extra, removals: {values: [accountID]}}]`)
+	vp := viper.New()
+	vp.Set("redactors", []string{server.URL, extra, extra})
+	kinds, err := LoadFromCLIArgs(t.Context(), nil, []string{server.URL}, vp)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, requests.Load())
+	require.Len(t, kinds.SupportBundlesV1Beta2, 1)
+	rules, err := kinds.MergedRedactor()
+	require.NoError(t, err)
+	require.NotNil(t, rules)
+	require.Len(t, rules.Spec.Redactors, 2)
+	require.Equal(t, "embedded", rules.Spec.Redactors[0].Name)
+	require.Equal(t, "extra", rules.Spec.Redactors[1].Name)
+	require.NotNil(t, rules.Spec.BuiltinRedactors)
+	require.Equal(t, []string{"logs/*.log"}, rules.Spec.BuiltinRedactors.ExcludeFiles)
+}
+
 func TestRedactorDownloadError(t *testing.T) {
 	const source = "https://user:password@rules.example.com/private/rules?token=secret"
 	vp := viper.New()
@@ -238,12 +274,14 @@ func TestRedactorDownloadError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err := LoadFromCLIArgs(ctx, nil, nil, vp)
-	require.ErrorIs(t, err, context.Canceled)
-	var exitErr *types.ExitCodeError
-	require.ErrorAs(t, err, &exitErr)
-	require.Equal(t, constants.EXIT_CODE_CATCH_ALL, exitErr.ExitStatus())
-	require.EqualError(t, err, "failed to download Redactor input from rules.example.com: context canceled")
+	for _, args := range [][]string{nil, {source}} {
+		_, err := LoadFromCLIArgs(ctx, nil, args, vp)
+		require.ErrorIs(t, err, context.Canceled)
+		var exitErr *types.ExitCodeError
+		require.ErrorAs(t, err, &exitErr)
+		require.Equal(t, constants.EXIT_CODE_CATCH_ALL, exitErr.ExitStatus())
+		require.EqualError(t, err, "failed to download Redactor input from rules.example.com: context canceled")
+	}
 }
 
 func TestLoadFromMultipleURIs(t *testing.T) {

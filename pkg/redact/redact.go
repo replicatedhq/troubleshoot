@@ -221,7 +221,7 @@ func (p Policy) ForFile(path string, aliases []string) (FileRedactor, error) {
 	// and reports, and accept either spelling in existing custom selectors.
 	selectors := aliases
 	const podLogs = constants.CLUSTER_RESOURCES_DIR + "/" + constants.CLUSTER_RESOURCES_PODS_LOGS + "/"
-	if p.HasExclusions() && len(aliases) > 0 && strings.HasPrefix(filepath.ToSlash(path), podLogs) {
+	if len(aliases) > 0 && strings.HasPrefix(filepath.ToSlash(path), podLogs) {
 		aliases = slices.Clone(aliases)
 		selectors = make([]string, 0, 2*len(aliases))
 		for i, alias := range aliases {

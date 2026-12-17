@@ -67,7 +67,7 @@ func isRedactionArchive(name string) bool {
 
 // SymLinkResult shares a slice between all names of an in-memory file.
 // Group by backing storage so equal contents in independent files stay separate.
-func memoryRedactionTargets(input CollectorResult) map[string]redactionTarget {
+func memoryRedactionTargets(input CollectorResult, hasExclusions bool) map[string]redactionTarget {
 	type buffer struct {
 		start *byte
 		size  int
@@ -90,9 +90,17 @@ func memoryRedactionTargets(input CollectorResult) map[string]redactionTarget {
 	const podLogs = constants.CLUSTER_RESOURCES_DIR + "/" + constants.CLUSTER_RESOURCES_PODS_LOGS + "/"
 	for _, names := range groups {
 		slices.Sort(names)
-		i := slices.IndexFunc(names, isRedactionArchive)
-		if i < 0 {
-			i = slices.IndexFunc(names, func(name string) bool { return strings.HasPrefix(filepath.ToSlash(name), podLogs) })
+		i := slices.IndexFunc(names, func(name string) bool { return strings.HasPrefix(filepath.ToSlash(name), podLogs) })
+		// Without exclusions only pod logs need alias matching. Other
+		// callers can reuse a buffer for independently selected files.
+		if !hasExclusions && i < 0 {
+			for _, name := range names {
+				targets[name] = redactionTarget{data: input[name]}
+			}
+			continue
+		}
+		if archive := slices.IndexFunc(names, isRedactionArchive); archive >= 0 {
+			i = archive
 		}
 		if i > 0 {
 			names[0], names[i] = names[i], names[0]
@@ -105,10 +113,8 @@ func memoryRedactionTargets(input CollectorResult) map[string]redactionTarget {
 // Group the names of each file before any worker can replace it. A selector
 // may match an alias, the target, or both, but the file is only redacted once.
 func redactionTargets(bundlePath string, input CollectorResult, policy redact.Policy) (map[string]redactionTarget, error) {
-	// Legacy in-memory results are independent map entries, even if a caller
-	// reused a buffer. Only exclusions require checking every shared name.
-	if bundlePath == "" && policy.HasExclusions() {
-		return memoryRedactionTargets(input), nil
+	if bundlePath == "" && (policy.HasExclusions() || policy.HasCustomFileSelectors()) {
+		return memoryRedactionTargets(input, policy.HasExclusions()), nil
 	}
 	targets := make(map[string]redactionTarget, len(input))
 	var root string
