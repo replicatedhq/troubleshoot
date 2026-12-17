@@ -1,0 +1,46 @@
+pkg/apis/troubleshoot/v1beta2/cluster_resource_test.go
+  s_987ff472e3374f::t_ff0bfe018789c6 1-25
+pkg/analyze/download.go
+  s_987ff472e3374f::t_16ab2bb7a5dcdb 434
+pkg/apis/troubleshoot/v1beta3/preflight_types_test.go
+  s_987ff472e3374f::t_ab761f47c6e7b1 25-27,31-32,45-58
+  s_987ff472e3374f::t_c2c2d04126c4ef 59
+cmd/analyze/cli/run_test.go
+  s_987ff472e3374f::t_ff0bfe018789c6 1-35
+pkg/loader/v3/loader_test.go
+  s_987ff472e3374f::t_ff0bfe018789c6 57-74
+pkg/docrewrite/decode.go
+  s_987ff472e3374f::t_16ab2bb7a5dcdb 1-36
+pkg/loader/v3/loader.go
+  s_987ff472e3374f::t_16ab2bb7a5dcdb 13,94
+pkg/loader/loader_test.go
+  s_987ff472e3374f::t_c83b61808799c9 676-693
+pkg/apis/troubleshoot/v1beta2/cluster_resource.go
+  s_987ff472e3374f::t_ecbd30467d1b15 4,7,10-22,24-40,48,52-57,59
+pkg/apis/troubleshoot/v1beta3/preflight_types.go
+  s_987ff472e3374f::t_c83b61808799c9 5,103-105
+  s_987ff472e3374f::t_ab761f47c6e7b1 7,90-102,106-113
+pkg/loader/loader.go
+  s_987ff472e3374f::t_16ab2bb7a5dcdb 309,313,406-408,431
+cmd/analyze/cli/run.go
+  s_987ff472e3374f::t_16ab2bb7a5dcdb 570-571,574-575
+  s_987ff472e3374f::t_a52c5c5644aafd 576
+pkg/supportbundle/load.go
+  s_987ff472e3374f::t_16ab2bb7a5dcdb 50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d3002d29822d1d86a532dd3418e5ad0648d304ea",
+  "prompts": {},
+  "sessions": {
+    "s_987ff472e3374f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a285d1-2d08-7243-8876-d72f1d68ce0b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
