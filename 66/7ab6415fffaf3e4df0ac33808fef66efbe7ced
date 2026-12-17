@@ -1,0 +1,21 @@
+internal/specs/specs.go
+  s_a982358a0e53f3::t_3637d1109b5484 299-301
+internal/specs/specs_test.go
+  s_a982358a0e53f3::t_3637d1109b5484 253-255
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "667ab6415fffaf3e4df0ac33808fef66efbe7ced",
+  "prompts": {},
+  "sessions": {
+    "s_a982358a0e53f3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2851d-6660-7b23-b8a1-98e4baedd174",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
