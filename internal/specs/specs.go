@@ -207,7 +207,7 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 				rawURLSpec, err = downloadFromHttpURL(ctx, v, headers)
 				if err != nil {
 					if explicitRedactor {
-						return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, errors.New("failed to download Redactor input"))
+						return nil, redactorDownloadError(parsedURL.Host, err)
 					}
 					fmt.Println(color.YellowString("failed to download spec from URI %q: %v\n", v, err))
 					continue
@@ -280,18 +280,36 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 	return kinds, nil
 }
 
-func downloadFromHttpURL(ctx context.Context, url string, headers map[string]string) (string, error) {
-	hs := []string{}
-	for k, v := range headers {
-		hs = append(hs, fmt.Sprintf("%s: %s", k, v))
+func redactorDownloadError(host string, err error) error {
+	// Keep the cause for callers, but omit signed URLs and redirect targets
+	// from the message displayed by the CLI.
+	code := constants.EXIT_CODE_CATCH_ALL
+	var exitErr *types.ExitCodeError
+	if errors.As(err, &exitErr) {
+		code = exitErr.ExitStatus()
 	}
+	reason := err.Error()
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) {
+		reason = requestErr.Err.Error()
+	}
+	if strings.ContainsAny(reason, "/?@") || strings.Contains(reason, "Location") {
+		reason = "request failed"
+	}
+	return &types.ExitCodeError{
+		Code: code,
+		Msg:  fmt.Sprintf("failed to download Redactor input from %s: %s", host, reason),
+		Err:  err,
+	}
+}
 
-	klog.V(1).Infof("Downloading troubleshoot specs: url=%s, headers=[%v]", url, strings.Join(hs, ", "))
+func downloadFromHttpURL(ctx context.Context, url string, headers map[string]string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		// exit code: should this be catch all or spec issues...?
 		return "", types.NewExitCodeError(constants.EXIT_CODE_CATCH_ALL, err)
 	}
+	klog.V(1).Infof("Downloading troubleshoot specs from %s", req.URL.Host)
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}

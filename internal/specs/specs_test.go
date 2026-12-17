@@ -15,7 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/replicatedhq/troubleshoot/internal/testutils"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/loader"
+	"github.com/replicatedhq/troubleshoot/pkg/types"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -227,6 +229,21 @@ spec:
 	specs, err := LoadFromCLIArgs(context.Background(), client, []string{m.URL}, viper.New())
 	require.NoError(t, err)
 	require.Len(t, specs.HostCollectorsV1Beta2, 1)
+}
+
+func TestRedactorDownloadError(t *testing.T) {
+	const source = "https://user:password@rules.example.com/private/rules?token=secret"
+	vp := viper.New()
+	vp.Set("redactors", []string{source})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := LoadFromCLIArgs(ctx, nil, []string{source}, vp)
+	require.ErrorIs(t, err, context.Canceled)
+	var exitErr *types.ExitCodeError
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, constants.EXIT_CODE_CATCH_ALL, exitErr.ExitStatus())
+	require.EqualError(t, err, "failed to download Redactor input from rules.example.com: context canceled")
 }
 
 func TestLoadFromMultipleURIs(t *testing.T) {
