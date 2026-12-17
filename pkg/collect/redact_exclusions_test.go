@@ -66,6 +66,7 @@ func TestBuiltinExclusions(t *testing.T) {
 			}
 			report := policy.FinishReport()
 			require.Equal(t, []string{"logs/a.log", "logs/z.log"}, report.SkippedBuiltinRedactors)
+			require.Equal(t, report.SkippedBuiltinRedactors, redact.GetRedactionList().SkippedBuiltinRedactors)
 			require.NotContains(t, report.ByFile, filepath.FromSlash("logs/a.log"))
 			require.Len(t, report.ByFile[filepath.FromSlash("logs/z.log")], 1)
 		})
@@ -102,6 +103,10 @@ func TestBuiltinExclusionsRequireAllAliases(t *testing.T) {
 			require.NoError(t, RedactResultWithPolicy(dir, input, policy))
 			requireResultContents(t, input, dir, "app.json", tc.want)
 			requireResultContents(t, input, dir, "app.yaml", tc.want)
+			if dir == "" {
+				// Subsequent redaction passes identify aliases by shared storage.
+				require.Same(t, &input["app.json"][0], &input["app.yaml"][0])
+			}
 			report := policy.FinishReport()
 			if len(tc.exclude) == 2 {
 				require.Equal(t, tc.exclude, report.SkippedBuiltinRedactors)

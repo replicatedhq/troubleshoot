@@ -3,14 +3,18 @@ package specs
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/google/uuid"
@@ -295,6 +299,23 @@ func TestRedactorDownloadError(t *testing.T) {
 		require.ErrorAs(t, err, &exitErr)
 		require.Equal(t, constants.EXIT_CODE_CATCH_ALL, exitErr.ExitStatus())
 		require.EqualError(t, err, "failed to download Redactor input from rules.example.com: context canceled")
+	}
+}
+
+func TestRedactorDownloadCauses(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  string
+	}{
+		{&net.DNSError{Name: "private.example.org", Err: "no such host"}, "DNS lookup failed"},
+		{syscall.ECONNREFUSED, "connection refused"},
+		{&tls.CertificateVerificationError{Err: fmt.Errorf("private certificate")}, "TLS certificate verification failed"},
+		{fmt.Errorf("invalid Location header with private token"), "request failed"},
+	} {
+		cause := &url.Error{Op: "Get", URL: "https://private.example.org/?token=private", Err: tc.cause}
+		err := RedactorDownloadError("rules.example.org", cause)
+		require.ErrorIs(t, err, cause)
+		require.EqualError(t, err, "failed to download Redactor input from rules.example.org: "+tc.want)
 	}
 }
 

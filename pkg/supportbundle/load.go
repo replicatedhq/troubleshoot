@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
+	internalspecs "github.com/replicatedhq/troubleshoot/internal/specs"
 	"github.com/replicatedhq/troubleshoot/internal/util"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/client/troubleshootclientset/scheme"
@@ -157,19 +158,29 @@ func loadBundleRedactors(docs, uris, upstream []string) (*troubleshootv1beta2.Re
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to parse redactor")
 	}
-	for _, uri := range uris {
+	for i, uri := range uris {
+		// The input number disambiguates signed URLs on the same host
+		// without exposing credentials, paths, or query strings.
+		label := uri
+		remote := strings.Contains(uri, "://") || strings.HasPrefix(uri, "//")
+		if remote {
+			u, err := url.Parse(uri)
+			if err != nil || u.Host == "" {
+				return nil, errors.Errorf("invalid Redactor input %d URL", i+1)
+			}
+			label = u.Host
+		}
+		name := fmt.Sprintf("Redactor input %d (%s)", i+1, label)
 		raw, err := LoadRedactorSpec(uri)
 		if err != nil {
-			return nil, errors.Wrap(err, "failed to load redactor spec")
+			if remote && !errors.Is(err, errHTTPStatus) {
+				return nil, errors.Wrapf(internalspecs.RedactorDownloadError(label, err), "input %d", i+1)
+			}
+			return nil, errors.Wrapf(err, "failed to load %s", name)
 		}
-		explicit, err := loader.LoadRedactors(string(raw))
-		if err != nil {
-			return nil, errors.Wrap(err, "failed to parse redactor")
+		if err := kinds.AddRedactorSource(name, string(raw)); err != nil {
+			return nil, err
 		}
-		if len(explicit.RedactorsV1Beta2) == 0 {
-			return nil, errors.New("expected a Redactor spec")
-		}
-		kinds.Add(explicit)
 	}
 	if len(upstream) > 0 {
 		referenced, err := loader.LoadRedactors(upstream...)
@@ -295,6 +306,8 @@ func loadSpec(arg string) ([]byte, error) {
 	return spec, nil
 }
 
+var errHTTPStatus = errors.New("request returned non 200 response")
+
 func loadSpecFromURL(arg string) ([]byte, error) {
 	for {
 		req, err := http.NewRequest("GET", arg, nil)
@@ -312,14 +325,10 @@ func loadSpecFromURL(arg string) ([]byte, error) {
 			return nil, errors.Wrap(err, "execute request")
 		}
 
-		// handle non 2xx http statuses
-		// redirects appear to already be handled by the go http client
-		// TODO: handle potential for redirect loops breaking this?
-		if resp.StatusCode != 200 {
-			return nil, errors.New("request returned non 200 response")
-		}
-
 		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, errors.Wrapf(errHTTPStatus, "HTTP %d", resp.StatusCode)
+		}
 
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {

@@ -2,15 +2,18 @@ package specs
 
 import (
 	"context"
+	"crypto/tls"
 	stderrors "errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/fatih/color"
@@ -112,7 +115,8 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 		}
 	}
 	for i, v := range sources {
-		requestedRedactor := slices.Contains(redactors, v)
+		redactorIndex := slices.Index(redactors, v)
+		requestedRedactor := redactorIndex >= 0
 		fromURL := false
 		var rawSpecs []string
 		if strings.HasPrefix(v, "secret/") {
@@ -218,7 +222,7 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 				rawURLSpec, err = downloadFromHttpURL(ctx, v, headers)
 				if err != nil {
 					if requestedRedactor {
-						return nil, redactorDownloadError(parsedURL.Host, err)
+						return nil, RedactorDownloadError(parsedURL.Host, err)
 					}
 					fmt.Println(color.YellowString("failed to download spec from URI %q: %v\n", v, err))
 					continue
@@ -234,14 +238,10 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 		}
 		if i >= len(args) {
 			// Ignore any collectors packaged with a redactor-only input.
-			rules, err := loader.LoadRedactors(rawSpecs...)
-			if err != nil {
+			name := fmt.Sprintf("--redactors input %d", redactorIndex+1)
+			if err := redactorSpecs.AddRedactorSource(name, rawSpecs...); err != nil {
 				return nil, err
 			}
-			if len(rules.RedactorsV1Beta2) == 0 {
-				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, loader.ErrInvalidRedactor)
-			}
-			redactorSpecs.Add(rules)
 			continue
 		}
 
@@ -300,19 +300,34 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 	return kinds, nil
 }
 
-func redactorDownloadError(host string, err error) error {
-	// Keep the cause for callers, but omit signed URLs and redirect targets
-	// from the message displayed by the CLI.
+// RedactorDownloadError preserves the cause for callers. Use known failure
+// categories for display because raw errors can contain signed redirect URLs.
+func RedactorDownloadError(host string, err error) error {
 	code := constants.EXIT_CODE_CATCH_ALL
 	var exitErr *types.ExitCodeError
 	if errors.As(err, &exitErr) {
 		code = exitErr.ExitStatus()
 	}
 	reason := "request failed"
-	if errors.Is(err, context.Canceled) {
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	var network net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
 		reason = context.Canceled.Error()
-	} else if errors.Is(err, context.DeadlineExceeded) {
+	case errors.Is(err, context.DeadlineExceeded):
 		reason = context.DeadlineExceeded.Error()
+	case errors.As(err, &dns):
+		reason = "DNS lookup failed"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		reason = "connection refused"
+	case errors.As(err, &cert):
+		reason = "TLS certificate verification failed"
+	case errors.As(err, &record):
+		reason = "TLS handshake failed"
+	case errors.As(err, &network) && network.Timeout():
+		reason = "request timed out"
 	}
 	return &types.ExitCodeError{
 		Code: code,

@@ -249,6 +249,22 @@ func LoadRedactors(docs ...string) (*TroubleshootKinds, error) {
 	return l.loadFromStrings(docs...)
 }
 
+// AddRedactorSource requires a Redactor in each explicit input. Keep its
+// display name on errors that only become relevant after merging exclusions.
+func (k *TroubleshootKinds) AddRedactorSource(name string, docs ...string) error {
+	source, err := LoadRedactors(docs...)
+	if err != nil {
+		return errors.Wrap(err, name)
+	}
+	if len(source.RedactorsV1Beta2) == 0 {
+		return types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES,
+			errors.Wrap(ErrInvalidRedactor, name+": expected a Redactor spec"))
+	}
+	source.redactorFieldErr = errors.Wrap(source.redactorFieldErr, name)
+	k.Add(source)
+	return nil
+}
+
 // AddUpstreamRedactors appends custom rules after all explicit rules.
 // A referenced bundle cannot disable built-ins.
 func (k *TroubleshootKinds) AddUpstreamRedactors(other *TroubleshootKinds) {

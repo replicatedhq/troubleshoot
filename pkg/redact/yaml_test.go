@@ -291,6 +291,8 @@ xyz:
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			ResetRedactionList()
+			t.Cleanup(ResetRedactionList)
 			req := require.New(t)
 			yamlRunner := NewYamlRedactor(strings.Join(tt.path, "."), "testfile", tt.name)
 
@@ -299,9 +301,7 @@ xyz:
 			req.NoError(err)
 			req.Equal(tt.wantString, string(gotBytes))
 
-			actualRedactions := GetRedactionList()
-			ResetRedactionList()
-			req.Equal(tt.wantRedactions, actualRedactions)
+			req.Equal(tt.wantRedactions, GetRedactionList())
 		})
 	}
 }

@@ -40,6 +40,39 @@ stringData:
 	require.Equal(t, []*v1beta2.Redact{}, custom)
 }
 
+func TestRedactorErrorIdentifiesSource(t *testing.T) {
+	const header = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n"
+	first := testutils.ServeFromFilePath(t, header+"  builtinRedactors: {excludeFiles: ['*.log']}")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/empty":
+		case "/invalid":
+			fmt.Fprint(w, header+"  redactors: [")
+		case "/unknown":
+			fmt.Fprint(w, header+"  redactors: [{removals: {value: [private]}}]")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	for path, reason := range map[string]string{
+		"/missing": "HTTP 404",
+		"/empty":   "expected a Redactor spec",
+		"/invalid": "check YAML syntax",
+		"/unknown": "check field names",
+	} {
+		_, err := GetRedactorSpecFromURIs([]string{first, server.URL + path + "?token=private"})
+		require.ErrorContains(t, err, "input 2", path)
+		require.ErrorContains(t, err, server.Listener.Addr().String(), path)
+		require.ErrorContains(t, err, reason, path)
+		require.NotContains(t, err.Error(), "private", path)
+	}
+
+	empty := testutils.ServeFromFilePath(t, "")
+	_, err := GetRedactorFromURI(empty)
+	require.ErrorContains(t, err, empty)
+}
+
 func TestRedactionFailureStopsUpload(t *testing.T) {
 	t.Cleanup(redact.ResetRedactionList)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
