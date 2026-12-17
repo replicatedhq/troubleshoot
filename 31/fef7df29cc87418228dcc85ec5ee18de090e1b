@@ -1,0 +1,66 @@
+pkg/redact/line_rules.go
+  s_1666be699b84a8::t_7c740481545856 21,74,96-99,103,113
+README.md
+  s_1666be699b84a8::t_03690e10e87da9 55
+pkg/loader/loader.go
+  s_1666be699b84a8::t_e6523c1596e364 28-37,61-64,112,213,233,242,251-252,263-265,294-295,312-314,364-365
+  s_1666be699b84a8::t_fb4568c9a5add0 243-250,363
+  s_1666be699b84a8::t_3a405bc9f69bfe 111,113-116,212,214-217
+  s_1666be699b84a8::t_ecbb8c90f358bf 65
+pkg/collect/redact_stream_test.go
+  s_1666be699b84a8::t_836ff3ae579136 186,188-190
+pkg/collect/redact.go
+  s_1666be699b84a8::t_7c740481545856 189,261
+pkg/supportbundle/load.go
+  s_1666be699b84a8::t_a486d1b9b637dc 33,39,43-79,121-122,349-350,361
+  s_1666be699b84a8::t_8bb0bd0b14700c 347,351-352
+pkg/supportbundle/supportbundle.go
+  s_1666be699b84a8::t_73bbdc45b90a1d 192,198,270,311-314,319
+  s_1666be699b84a8::t_836ff3ae579136 84-85
+  s_1666be699b84a8::t_e5f5e669d76d4d 295
+pkg/supportbundle/redact_test.go
+  s_1666be699b84a8::t_3a405bc9f69bfe 45,60,115,120
+  s_1666be699b84a8::t_62ed8dc61d1178 4,6-7,14,48,57-59,79-83,105-114,116-119,121-153
+  s_1666be699b84a8::t_59d455331b014a 154
+pkg/redact/yaml.go
+  s_1666be699b84a8::t_7c740481545856 25,84
+  s_1666be699b84a8::t_3a405bc9f69bfe 15
+internal/specs/specs.go
+  s_1666be699b84a8::t_3a405bc9f69bfe 96-98
+  s_1666be699b84a8::t_b45b4b65473755 12,99,106,209-211,232
+  s_1666be699b84a8::t_47779a8aee8b26 93,102,104-105,215-216,219-231,233-248,256-257
+internal/util/util.go
+  s_1666be699b84a8::t_9593d00323d8b7 57,60-62,66-67,72-73
+  s_1666be699b84a8::t_2d8221f303f3e1 54-56,63-65,68,74
+  s_1666be699b84a8::t_6bab64ca37ac42 69-71,76
+  s_1666be699b84a8::t_6306e008711b22 75
+pkg/supportbundle/aftercollection.go
+  s_1666be699b84a8::t_73bbdc45b90a1d 21,70
+cmd/troubleshoot/cli/run.go
+  s_1666be699b84a8::t_ef8a247556035e 342,344-346,362-367,394
+pkg/redact/redact.go
+  s_1666be699b84a8::t_836ff3ae579136 98,149-155,157,159,268-272,275,281-284
+  s_1666be699b84a8::t_3a405bc9f69bfe 89,96,135,207-208
+  s_1666be699b84a8::t_c3d96b9bb67ca4 6,23,87-88,90-95,97,136-148,156,158,160-167,209,215-217,231,236-237,239,241-242,244,261,264,273-274,276-279,290-292,303,348,709,788-792
+  s_1666be699b84a8::t_85c2446bbcaae4 99
+cmd/troubleshoot/cli/run_test.go
+  s_1666be699b84a8::t_836ff3ae579136 582-583
+  s_1666be699b84a8::t_6c070c71b29144 47-53,71-73,550,568-581,584-601
+  s_1666be699b84a8::t_726fcd441a88b6 602
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "31fef7df29cc87418228dcc85ec5ee18de090e1b",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
