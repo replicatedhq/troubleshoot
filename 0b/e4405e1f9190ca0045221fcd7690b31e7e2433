@@ -1,0 +1,60 @@
+pkg/collect/redact_stream_test.go
+  s_a982358a0e53f3::t_a8a500cb543d71 190-192,197,209-217,219-224,226
+  s_a982358a0e53f3::t_561632c4219a99 170-185
+pkg/collect/redact_exclusions_test.go
+  s_a982358a0e53f3::t_9a7079b7a48f1f 27,74-75,82-84,89-91,94-97,101-102
+  s_a982358a0e53f3::t_a8a500cb543d71 73,87
+  s_a982358a0e53f3::t_d50a2cad50bcfd 81
+pkg/supportbundle/load.go
+  s_a982358a0e53f3::t_0feb7f761f12a3 155-161,167-169,171-174,180-189,225
+  s_a982358a0e53f3::t_dc4d119edd8d2d 9,130,148,162
+  s_a982358a0e53f3::t_45b0020e7db6f1 163,165,375
+  s_a982358a0e53f3::t_1cdaecf6e92a40 176,190,202-224
+  s_a982358a0e53f3::t_170e24f0cc7c45 226
+pkg/collect/redact.go
+  s_a982358a0e53f3::t_0feb7f761f12a3 206
+  s_a982358a0e53f3::t_a8a500cb543d71 75-76
+pkg/supportbundle/supportbundle.go
+  s_a982358a0e53f3::t_dc4d119edd8d2d 299
+cmd/troubleshoot/cli/run_test.go
+  s_a982358a0e53f3::t_cd1843ab3d6ec6 544,552,556,580
+pkg/loader/loader_test.go
+  s_a982358a0e53f3::t_cd1843ab3d6ec6 15-16,18-25,27,30,32-33
+  s_a982358a0e53f3::t_3f97ecc07b926e 26,41
+cmd/troubleshoot/cli/redact_test.go
+  s_a982358a0e53f3::t_561632c4219a99 70,77-81
+  s_a982358a0e53f3::t_de9d7b74419f52 36-39,61-64,66
+internal/specs/specs.go
+  s_a982358a0e53f3::t_856c6e2ddfc902 114,243,251,323-324
+  s_a982358a0e53f3::t_45b0020e7db6f1 237-239,246-249
+  s_a982358a0e53f3::t_0feb7f761f12a3 93,105-107,256-258,265-266
+  s_a982358a0e53f3::t_9a7079b7a48f1f 206,209,212,214,218
+  s_a982358a0e53f3::t_1cdaecf6e92a40 226-229,231-234,240
+pkg/loader/loader.go
+  s_a982358a0e53f3::t_1cdaecf6e92a40 267-270,274
+internal/specs/specs_test.go
+  s_a982358a0e53f3::t_856c6e2ddfc902 298-300
+  s_a982358a0e53f3::t_cd1843ab3d6ec6 236,239,244,251,253-255,258-263
+  s_a982358a0e53f3::t_d50a2cad50bcfd 237,241,256,301
+cmd/troubleshoot/cli/run.go
+  s_a982358a0e53f3::t_dc4d119edd8d2d 482-483
+pkg/supportbundle/redact_test.go
+  s_a982358a0e53f3::t_9a7079b7a48f1f 57-62
+  s_a982358a0e53f3::t_de9d7b74419f52 48-49,55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0be4405e1f9190ca0045221fcd7690b31e7e2433",
+  "prompts": {},
+  "sessions": {
+    "s_a982358a0e53f3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2851d-6660-7b23-b8a1-98e4baedd174",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
