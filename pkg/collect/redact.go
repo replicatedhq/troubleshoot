@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/pkg/errors"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/redact"
 	"k8s.io/klog/v2"
 )
@@ -60,9 +62,54 @@ type redactionTarget struct {
 	keepBuiltins bool
 }
 
+// SymLinkResult shares a slice between all names of an in-memory file.
+// Compare the backing storage, not the contents of independent files.
+func memoryRedactionTargets(input CollectorResult) map[string]redactionTarget {
+	type buffer struct {
+		start *byte
+		size  int
+	}
+	names := make(map[buffer]string)
+	targets := make(map[string]redactionTarget, len(input))
+	// Use a stable report name. Prefer canonical pod logs over both
+	// named collector aliases and legacy analyzer keys.
+	const podLogs = constants.CLUSTER_RESOURCES_DIR + "/" + constants.CLUSTER_RESOURCES_PODS_LOGS + "/"
+	files := slices.SortedFunc(maps.Keys(input), func(a, b string) int {
+		aLog, bLog := strings.HasPrefix(filepath.ToSlash(a), podLogs), strings.HasPrefix(filepath.ToSlash(b), podLogs)
+		if aLog == bLog {
+			return strings.Compare(a, b)
+		}
+		if aLog {
+			return -1
+		}
+		return 1
+	})
+	for _, name := range files {
+		data := input[name]
+		if data == nil {
+			continue
+		}
+		if len(data) > 0 {
+			key := buffer{&data[0], len(data)}
+			if file, ok := names[key]; ok {
+				target := targets[file]
+				target.aliases = append(target.aliases, name)
+				targets[file] = target
+				continue
+			}
+			names[key] = name
+		}
+		targets[name] = redactionTarget{data: data}
+	}
+	return targets
+}
+
 // Group the names of each file before any worker can replace it. A selector
 // may match an alias, the target, or both, but the file is only redacted once.
 func redactionTargets(bundlePath string, input CollectorResult, hasFileSelectors bool) (map[string]redactionTarget, error) {
+	if bundlePath == "" {
+		return memoryRedactionTargets(input), nil
+	}
 	targets := make(map[string]redactionTarget, len(input))
 	var root string
 	linkedDirs := map[string]bool{}
@@ -71,9 +118,6 @@ func redactionTargets(bundlePath string, input CollectorResult, hasFileSelectors
 			target := targets[name]
 			target.data = data
 			targets[name] = target
-			continue
-		}
-		if bundlePath == "" {
 			continue
 		}
 		filename := filepath.Join(bundlePath, name)
@@ -137,7 +181,7 @@ func redactionTargets(bundlePath string, input CollectorResult, hasFileSelectors
 	// directories. Unrelated files can still use exclusions.
 	if len(linkedDirs) > 0 {
 		underLink := func(name string) bool {
-			for dir := filepath.Dir(name); ; dir = filepath.Dir(dir) {
+			for dir := filepath.Dir(strings.TrimPrefix(name, "/")); ; dir = filepath.Dir(dir) {
 				if linkedDirs[dir] {
 					return true
 				}
@@ -287,6 +331,9 @@ func RedactResultWithPolicy(bundlePath string, input CollectorResult, policy red
 				// Workers read from targets, so only the map assignment needs a lock.
 				memoryMu.Lock()
 				input[file] = data
+				for _, alias := range target.aliases {
+					input[alias] = data
+				}
 				memoryMu.Unlock()
 				return
 			}

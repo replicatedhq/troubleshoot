@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/yaml"
 )
 
 // SplitTroubleshootSecretLabelSelector splits a label selector into two selectors, if applicable:
@@ -83,6 +85,28 @@ func LoadPreflightsFromCLIArgs(ctx context.Context, client kubernetes.Interface,
 	return loadFromCLIArgs(ctx, client, args, vp, true)
 }
 
+var specDeclaration = regexp.MustCompile(`(?m)(?:^|[,{])\s*(?:---\s+)?(?:["']?kind["']?\s*:\s*["']?Redactor\b|["']?apiVersion["']?\s*:\s*["']?troubleshoot\.)`)
+
+// An unkeyed Secret or ConfigMap may contain passwords, templates or binary
+// data. Keep specs under custom keys and let the strict loader diagnose
+// malformed redactors, including those with invalid YAML.
+func isSpecEntry(key, value string) bool {
+	if key == constants.RedactorKey || key == constants.SupportBundleKey {
+		return true
+	}
+	for _, doc := range util.SplitYAML(value) {
+		var meta metav1.TypeMeta
+		if err := yaml.Unmarshal([]byte(doc), &meta); err != nil {
+			if specDeclaration.MatchString(doc) {
+				return true
+			}
+		} else if meta.APIVersion != "" || meta.Kind == "Redactor" {
+			return true
+		}
+	}
+	return false
+}
+
 func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []string, vp *viper.Viper, preflightsOnly bool) (*loader.TroubleshootKinds, error) {
 	// Let's always ensure we have a context
 	if ctx == nil {
@@ -126,9 +150,10 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 					rawSpecs = append(rawSpecs, string(spec))
 				}
 			} else {
-				// Append all data in the secret. Some may not be specs, but that's ok. They will be ignored.
-				for _, spec := range data {
-					rawSpecs = append(rawSpecs, string(spec))
+				for key, spec := range data {
+					if preflightsOnly || isSpecEntry(key, string(spec)) {
+						rawSpecs = append(rawSpecs, string(spec))
+					}
 				}
 			}
 		} else if strings.HasPrefix(v, "configmap/") {
@@ -153,9 +178,10 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 					rawSpecs = append(rawSpecs, spec)
 				}
 			} else {
-				// Append all data in the configmap. Some may not be specs, but that's ok. They will be ignored.
-				for _, spec := range data {
-					rawSpecs = append(rawSpecs, spec)
+				for key, spec := range data {
+					if preflightsOnly || isSpecEntry(key, spec) {
+						rawSpecs = append(rawSpecs, spec)
+					}
 				}
 			}
 		} else if _, err := os.Stat(v); err == nil {

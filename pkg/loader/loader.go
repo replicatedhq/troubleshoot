@@ -18,12 +18,14 @@ import (
 	"github.com/replicatedhq/troubleshoot/pkg/types"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/yaml"
 )
 
 var decoder runtime.Decoder
+var strictDecoder runtime.Decoder
 
 // ErrInvalidRedactor marks failures that must not be treated as an optional
 // spec when the caller is collecting a bundle with explicit redaction rules.
@@ -41,6 +43,7 @@ func init() {
 	// Ensure v1beta3 Troubleshoot types are registered for decoding
 	_ = troubleshootv1beta3.AddToScheme(scheme.Scheme)
 	decoder = scheme.Codecs.UniversalDeserializer()
+	strictDecoder = serializer.NewCodecFactory(scheme.Scheme, serializer.EnableStrict).UniversalDeserializer()
 }
 
 type parsedDoc struct {
@@ -215,6 +218,19 @@ type specLoader struct {
 	namespace       string
 	ctx             context.Context
 	preflightsOnly  bool
+	redactorsOnly   bool
+}
+
+// LoadRedactors decodes one document from a bundle or redactor source.
+// Only redactor-spec is relevant in a Secret or ConfigMap. Other keys can
+// contain unrelated specs requiring cluster access.
+func LoadRedactors(doc string) ([]troubleshootv1beta2.Redactor, error) {
+	l := specLoader{strictRedactors: true, redactorsOnly: true}
+	kinds, err := l.loadFromStrings(doc)
+	if err != nil {
+		return nil, err
+	}
+	return kinds.RedactorsV1Beta2, nil
 }
 
 // loadFromStrings accepts a list of strings (exploded) which should be yaml documents
@@ -257,6 +273,11 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 		}
 
 		if isConfigMap(parsed) || isSecret(parsed) {
+			_, data := parsed.Data[constants.RedactorKey]
+			_, stringData := parsed.StringData[constants.RedactorKey]
+			if l.redactorsOnly && !data && !stringData {
+				continue
+			}
 			// Extract specs from configmap or secret
 			obj, _, err := decoder.Decode([]byte(rawDoc), nil, nil)
 			if err != nil {
@@ -274,17 +295,10 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 			// 3. Extract the raw troubleshoot specs
 			switch v := obj.(type) {
 			case *v1.ConfigMap:
-				specs, err := l.getSpecFromConfigMap(v)
-				if err != nil {
-					return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
-				}
-				splitdocs = append(splitdocs, specs...)
+				splitdocs = append(splitdocs, specsFromData(v.Data, l.redactorsOnly)...)
 			case *v1.Secret:
-				specs, err := l.getSpecFromSecret(v)
-				if err != nil {
-					return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
-				}
-				splitdocs = append(splitdocs, specs...)
+				splitdocs = append(splitdocs, specsFromData(v.Data, l.redactorsOnly)...)
+				splitdocs = append(splitdocs, specsFromData(v.StringData, l.redactorsOnly)...)
 			default:
 				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, errors.Errorf("%T type is not a Secret or ConfigMap", v))
 			}
@@ -307,15 +321,31 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 
 	for index, doc := range splitdocs {
 		// Check if this is a v1beta3 spec
-		var parsed parsedDoc
+		parsed := &parsedDoc{}
 		err := yaml.Unmarshal([]byte(doc), &parsed)
 		if err != nil && l.strictRedactors {
 			return nil, redactorError(index+1, "check YAML syntax and document fields")
+		}
+		if parsed == nil {
+			continue // Empty document or comment.
 		}
 		// Helm output can include support bundles alongside preflights. Avoid
 		// resolving references or fetching additional specs for unrelated kinds.
 		if err == nil && l.preflightsOnly && parsed.Kind != "Preflight" && parsed.Kind != "HostPreflight" {
 			continue
+		}
+		docDecoder := decoder
+		if l.strictRedactors && parsed.Kind == "Redactor" {
+			docDecoder = strictDecoder
+			// Version conversion goes through a map, discarding duplicate keys.
+			// Check the original first when the decoder won't see it verbatim.
+			if parsed.APIVersion != constants.Troubleshootv1beta2Kind {
+				if _, err := yaml.YAMLToJSONStrict([]byte(doc)); err != nil {
+					return nil, redactorError(index+1, "check for duplicate fields")
+				}
+			}
+		} else if l.redactorsOnly {
+			return nil, redactorError(index+1, "expected Redactor")
 		}
 		if err == nil && parsed.APIVersion == constants.Troubleshootv1beta3Kind {
 			// Only handle v1beta3 SupportBundle specially (to resolve valueFrom and convert)
@@ -342,7 +372,7 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 				err = errors.Wrapf(err, "failed to convert doc to troubleshoot.sh/v1beta2 kind: '\n%s'", doc)
 			}
 		} else {
-			obj, _, err = decoder.Decode(converted, nil, nil)
+			obj, _, err = docDecoder.Decode(converted, nil, nil)
 			// Preserve the legacy path for scalar-only preflights. Decode
 			// references without looking up their values until execution.
 			if err != nil && v3Preflight {
@@ -361,7 +391,7 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 		}
 		if err != nil {
 			if l.strictRedactors && (parsed.Kind == "Redactor" || parsed.Kind == "" || runtime.IsNotRegisteredError(err)) {
-				return nil, redactorError(index+1, "check kind and field types")
+				return nil, redactorError(index+1, "check kind, field names, duplicate keys and field types")
 			}
 			if v3Preflight {
 				kinds.SkippedPreflights = stderrors.Join(kinds.SkippedPreflights, err)
@@ -554,67 +584,16 @@ func isConfigMap(parsedDocHead parsedDoc) bool {
 	return false
 }
 
-// getSpecFromConfigMap extracts multiple troubleshoot specs from a secret
-func (l *specLoader) getSpecFromConfigMap(cm *v1.ConfigMap) ([]string, error) {
-	// TODO: Consider not checking for the existence of the key and just trying to decode
-	specs := []string{}
-
-	str, ok := cm.Data[constants.SupportBundleKey]
-	if ok {
-		specs = append(specs, util.SplitYAML(str)...)
+func specsFromData[T string | []byte](data map[string]T, redactorsOnly bool) []string {
+	keys := []string{constants.SupportBundleKey, constants.RedactorKey, constants.PreflightKey, constants.PreflightKey2}
+	if redactorsOnly {
+		keys = []string{constants.RedactorKey}
 	}
-	str, ok = cm.Data[constants.RedactorKey]
-	if ok {
-		specs = append(specs, util.SplitYAML(str)...)
+	var docs []string
+	for _, key := range keys {
+		if value, ok := data[key]; ok {
+			docs = append(docs, util.SplitYAML(string(value))...)
+		}
 	}
-	str, ok = cm.Data[constants.PreflightKey]
-	if ok {
-		specs = append(specs, util.SplitYAML(str)...)
-	}
-	str, ok = cm.Data[constants.PreflightKey2]
-	if ok {
-		specs = append(specs, util.SplitYAML(str)...)
-	}
-
-	return specs, nil
-}
-
-// getSpecFromSecret extracts multiple troubleshoot specs from a secret
-func (l *specLoader) getSpecFromSecret(secret *v1.Secret) ([]string, error) {
-	// TODO: Consider not checking for the existence of the key and just trying to decode
-	specs := []string{}
-
-	specBytes, ok := secret.Data[constants.SupportBundleKey]
-	if ok {
-		specs = append(specs, util.SplitYAML(string(specBytes))...)
-	}
-	specBytes, ok = secret.Data[constants.RedactorKey]
-	if ok {
-		specs = append(specs, util.SplitYAML(string(specBytes))...)
-	}
-	specBytes, ok = secret.Data[constants.PreflightKey]
-	if ok {
-		specs = append(specs, util.SplitYAML(string(specBytes))...)
-	}
-	specBytes, ok = secret.Data[constants.PreflightKey2]
-	if ok {
-		specs = append(specs, util.SplitYAML(string(specBytes))...)
-	}
-	str, ok := secret.StringData[constants.SupportBundleKey]
-	if ok {
-		specs = append(specs, util.SplitYAML(str)...)
-	}
-	str, ok = secret.StringData[constants.RedactorKey]
-	if ok {
-		specs = append(specs, util.SplitYAML(str)...)
-	}
-	str, ok = secret.StringData[constants.PreflightKey]
-	if ok {
-		specs = append(specs, util.SplitYAML(str)...)
-	}
-	str, ok = secret.StringData[constants.PreflightKey2]
-	if ok {
-		specs = append(specs, util.SplitYAML(str)...)
-	}
-	return specs, nil
+	return docs
 }

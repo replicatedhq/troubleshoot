@@ -1,12 +1,14 @@
 package supportbundle
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/replicatedhq/troubleshoot/internal/testutils"
@@ -43,6 +45,11 @@ spec:
 `
 	t.Cleanup(redact.ResetRedactionList)
 	upstream := testutils.ServeFromFilePath(t, bundle+"---\n"+exclusion+"---\n"+rules)
+	configMap := func(value string) string {
+		return fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\ndata:\n  redactor-spec: %q\n", value)
+	}
+	secret := "apiVersion: v1\nkind: Secret\n"
+	wrappedUpstream := testutils.ServeFromFilePath(t, bundle+"---\n"+configMap(exclusion+"---\n"+rules))
 	for _, tc := range []struct {
 		name      string
 		upstream  string
@@ -59,6 +66,12 @@ spec:
 		{name: "upstream cannot exclude", upstream: upstream, want: "password=***HIDDEN***; ***HIDDEN***\n"},
 		{name: "invalid upstream rule", upstream: testutils.ServeFromFilePath(t, bundle+"---\napiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec: {redactors: invalid}"), embedded: "---\n" + exclusion, wantErr: "failed to parse redactor"},
 		{name: "embedded", embedded: "---\n" + exclusion + "---\n" + rules, excluded: true, want: "password=original; ***HIDDEN***\n"},
+		{name: "ConfigMap", embedded: "---\n" + exclusion + "---\n" + configMap(rules+"---\n# end\n---\n"), excluded: true, want: "password=original; ***HIDDEN***\n"},
+		{name: "Secret data", redactors: []string{exclusion + "---\n" + secret + "data:\n  redactor-spec: " + base64.StdEncoding.EncodeToString([]byte(rules))}, excluded: true, want: "password=original; ***HIDDEN***\n"},
+		{name: "Secret stringData", redactors: []string{exclusion + "---\n" + secret + fmt.Sprintf("stringData:\n  redactor-spec: %q", rules)}, excluded: true, want: "password=original; ***HIDDEN***\n"},
+		{name: "wrapped upstream cannot exclude", upstream: wrappedUpstream, want: "password=***HIDDEN***; ***HIDDEN***\n"},
+		{name: "invalid wrapped rule", redactors: []string{exclusion + "---\n" + configMap(strings.Replace(rules, "values:", "value:", 1))}, wantErr: "failed to parse redactor"},
+		{name: "duplicate field", redactors: []string{exclusion + "---\n" + rules + "  redactors: []\n"}, wantErr: "failed to parse redactor"},
 		{name: "unrelated document", embedded: "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: other}\n---\n" + rules, want: "password=***HIDDEN***; ***HIDDEN***\n"},
 		{name: "default", redactors: []string{rules}, want: "password=***HIDDEN***; ***HIDDEN***\n"},
 		{name: "unknown kind after exclusion", redactors: []string{exclusion + "---\napiVersion: troubleshoot.sh/v1beta2\nkind: Redactorr\n"}, wantErr: "failed to parse redactor from doc 2"},
@@ -83,6 +96,7 @@ spec:
 			resp, err := CollectSupportBundleFromURI(testutils.ServeFromFilePath(t, spec+tc.embedded), uris, opts)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				require.NotContains(t, err.Error(), "clientID")
 				require.NoFileExists(t, opts.OutputPath)
 				return
 			}

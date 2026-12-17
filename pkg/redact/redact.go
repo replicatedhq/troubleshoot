@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/gobwas/glob"
@@ -215,6 +216,20 @@ func (p Policy) ForFile(path string, aliases []string) (FileRedactor, error) {
 	if p.report == nil {
 		p.report = allRedactions
 	}
+	// Unnamed log collectors keep a leading slash in analyzer keys, but
+	// their symlinks are bundle-relative. Use the real names for exclusions
+	// and reports, and accept either spelling in existing custom selectors.
+	selectors := aliases
+	const podLogs = constants.CLUSTER_RESOURCES_DIR + "/" + constants.CLUSTER_RESOURCES_PODS_LOGS + "/"
+	if len(aliases) > 0 && strings.HasPrefix(filepath.ToSlash(path), podLogs) {
+		aliases = slices.Clone(aliases)
+		selectors = make([]string, 0, 2*len(aliases))
+		for i, alias := range aliases {
+			relative := strings.TrimPrefix(alias, "/")
+			aliases[i] = relative
+			selectors = append(selectors, relative, "/"+relative)
+		}
+	}
 	skip := p.excluded(path)
 	for _, alias := range aliases {
 		skip = skip && p.excluded(alias)
@@ -223,12 +238,12 @@ func (p Policy) ForFile(path string, aliases []string) (FileRedactor, error) {
 	var rules []Redactor
 	var err error
 	if !skip {
-		rules, err = getRedactors(path, aliases...)
+		rules, err = getRedactors(path, selectors...)
 		if err != nil {
 			return FileRedactor{}, err
 		}
 	}
-	custom, err := buildAdditionalRedactors(path, p.Custom, p.report, aliases...)
+	custom, err := buildAdditionalRedactors(path, p.Custom, p.report, selectors...)
 	if err != nil {
 		return FileRedactor{}, errors.Wrap(err, "build custom redactors")
 	}

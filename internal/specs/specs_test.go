@@ -406,6 +406,33 @@ spec:
 	}
 }
 
+func TestUnkeyedRedactorSources(t *testing.T) {
+	const rules = `apiVersion: troubleshoot.sh/v1beta2
+kind: Redactor
+spec:
+  redactors: [{removals: {values: [clientID]}}]
+`
+	for _, arg := range []string{"configmap/app/rules", "secret/app/rules"} {
+		t.Run(arg, func(t *testing.T) {
+			meta := metav1.ObjectMeta{Name: "rules", Namespace: "app"}
+			cm := &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"custom.yaml": rules, "template": "{{ .Release.Redactor }}"}}
+			secret := &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"custom.yaml": []byte(rules), "password": []byte("@troubleshoot.sh"), "binary": {0xff}}}
+			vp := viper.New()
+			vp.Set("redactors", []string{arg})
+			kinds, err := LoadFromCLIArgs(context.Background(), testclient.NewSimpleClientset(cm, secret), []string{arg}, vp)
+			require.NoError(t, err)
+			require.Len(t, kinds.RedactorsV1Beta2, 1)
+
+			const broken = rules + "  builtinRedactors: [clientID\n"
+			cm.Data["more.yaml"] = broken
+			secret.Data["more.yaml"] = []byte(broken)
+			_, err = LoadFromCLIArgs(context.Background(), testclient.NewSimpleClientset(cm, secret), []string{arg}, vp)
+			require.ErrorIs(t, err, loader.ErrInvalidRedactor)
+			require.NotContains(t, err.Error(), "clientID")
+		})
+	}
+}
+
 func TestBuiltinExclusionsRequireExplicitSpec(t *testing.T) {
 	const spec = `apiVersion: troubleshoot.sh/v1beta2
 kind: Redactor

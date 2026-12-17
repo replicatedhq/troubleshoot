@@ -11,6 +11,19 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+func TestStrictRedactorFields(t *testing.T) {
+	for _, doc := range []string{
+		"apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{removals: {value: [clientID]}}]",
+		"apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{removals: {Values: [clientID]}}]",
+		"apiVersion: troubleshoot.sh/v1beta3\nkind: Redactor\nspec:\n  redactors: [{removals: {values: [clientID]}}]\n  redactors: []",
+		`{"apiVersion":"troubleshoot.sh/v1beta2","kind":"Redactor","spec":{"redactors":[{"removals":{"values":["clientID"]}}],"redactors":[]}}`,
+	} {
+		_, err := LoadSpecs(context.Background(), LoadOptions{RawSpec: doc, StrictRedactors: true})
+		require.ErrorIs(t, err, ErrInvalidRedactor)
+		require.NotContains(t, err.Error(), "clientID")
+	}
+}
+
 func TestLoadingHelmTemplate_Succeeds(t *testing.T) {
 	s := testutils.GetTestFixture(t, "yamldocs/helm-template.yaml")
 	l := specLoader{}

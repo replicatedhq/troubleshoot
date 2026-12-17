@@ -14,6 +14,7 @@ import (
 	"github.com/replicatedhq/troubleshoot/pkg/client/troubleshootclientset/scheme"
 	"github.com/replicatedhq/troubleshoot/pkg/docrewrite"
 	"github.com/replicatedhq/troubleshoot/pkg/httputil"
+	"github.com/replicatedhq/troubleshoot/pkg/loader"
 	"github.com/replicatedhq/troubleshoot/pkg/oci"
 	"github.com/replicatedhq/troubleshoot/pkg/specs"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -351,38 +352,37 @@ func parseRedactorDocuments(docs []string) (*troubleshootv1beta2.Redactor, error
 		if meta == nil {
 			continue // Empty documents can contain comments.
 		}
-		if meta.Kind != "Redactor" && meta.APIVersion != "" &&
-			!strings.HasPrefix(meta.APIVersion, "troubleshoot.sh/") &&
-			!strings.HasPrefix(meta.APIVersion, "troubleshoot.replicated.com/") {
+		wrapper := meta.APIVersion == "v1" && (meta.Kind == "ConfigMap" || meta.Kind == "Secret")
+		if meta.Kind != "Redactor" && !wrapper {
+			if meta.APIVersion != "" && !strings.HasPrefix(meta.APIVersion, "troubleshoot.sh/") &&
+				!strings.HasPrefix(meta.APIVersion, "troubleshoot.replicated.com/") {
+				continue
+			}
+			if err := validateTroubleshootDocument([]byte(doc)); err != nil {
+				return nil, errors.Errorf("failed to parse redactor from doc %d: check apiVersion and kind", i+1)
+			}
 			continue
 		}
-		r, ok, err := toRedactGVK([]byte(doc))
+		redactors, err := loader.LoadRedactors(doc)
 		if err != nil {
-			return nil, errors.Errorf("failed to parse redactor from doc %d: check apiVersion, kind and field types", i+1)
+			return nil, errors.Wrapf(err, "failed to parse redactor from doc %d", i+1)
 		}
-		if !ok {
-			continue
-		}
-		if merged == nil {
-			merged = r
-		} else {
-			merged.Spec.AppendRules(r.Spec)
+		for j := range redactors {
+			if merged == nil {
+				merged = &redactors[j]
+			} else {
+				merged.Spec.AppendRules(redactors[j].Spec)
+			}
 		}
 	}
 	return merged, nil
 }
 
-func toRedactGVK(doc []byte) (*troubleshootv1beta2.Redactor, bool, error) {
+func validateTroubleshootDocument(doc []byte) error {
 	doc, err := docrewrite.ConvertToV1Beta2(doc)
 	if err != nil {
-		return nil, false, errors.Wrap(err, "failed to convert to v1beta2")
+		return err
 	}
-
-	obj, _, err := scheme.Codecs.UniversalDeserializer().Decode([]byte(doc), nil, nil)
-	if err != nil {
-		return nil, false, err
-	}
-
-	multidocRedactors, ok := obj.(*troubleshootv1beta2.Redactor)
-	return multidocRedactors, ok, nil
+	_, _, err = scheme.Codecs.UniversalDeserializer().Decode(doc, nil, nil)
+	return err
 }

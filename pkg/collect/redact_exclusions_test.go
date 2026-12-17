@@ -75,17 +75,20 @@ func TestBuiltinExclusions(t *testing.T) {
 func TestBuiltinExclusionsRequireAllAliases(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		dir     string
 		exclude []string
 		want    string
 	}{
-		{"target only", []string{"app.json"}, "password=***HIDDEN***; ***HIDDEN***"},
-		{"alias only", []string{"app.yaml"}, "password=***HIDDEN***; ***HIDDEN***"},
-		{"both", []string{"app.json", "app.yaml"}, "password=original; ***HIDDEN***"},
+		{"target only", t.TempDir(), []string{"app.json"}, "password=***HIDDEN***; ***HIDDEN***"},
+		{"alias only", t.TempDir(), []string{"app.yaml"}, "password=***HIDDEN***; ***HIDDEN***"},
+		{"both", t.TempDir(), []string{"app.json", "app.yaml"}, "password=original; ***HIDDEN***"},
+		{"memory target only", "", []string{"app.json"}, "password=***HIDDEN***; ***HIDDEN***"},
+		{"memory both", "", []string{"app.json", "app.yaml"}, "password=original; ***HIDDEN***"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			redact.ResetRedactionList()
 			t.Cleanup(redact.ResetRedactionList)
-			dir := t.TempDir()
+			dir := tc.dir
 			input := NewResult()
 			require.NoError(t, input.SaveResult(dir, "app.json", strings.NewReader("password=original; clientID")))
 			require.NoError(t, input.SymLinkResult(dir, "app.yaml", "app.json"))
@@ -98,15 +101,52 @@ func TestBuiltinExclusionsRequireAllAliases(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.NoError(t, RedactResultWithPolicy(dir, input, policy))
-			got, err := os.ReadFile(filepath.Join(dir, "app.yaml"))
-			require.NoError(t, err)
-			require.Equal(t, tc.want, string(got))
+			for _, file := range []string{"app.json", "app.yaml"} {
+				r, err := input.GetReader(dir, file)
+				require.NoError(t, err)
+				got, err := io.ReadAll(r)
+				require.NoError(t, err)
+				require.NoError(t, r.Close())
+				require.Equal(t, tc.want, string(got))
+			}
+			if dir == "" {
+				require.Same(t, &input["app.json"][0], &input["app.yaml"][0])
+			}
 			if len(tc.exclude) == 2 {
 				require.Equal(t, tc.exclude, redact.GetRedactionList().SkippedBuiltinRedactors)
 			} else {
 				require.Empty(t, redact.GetRedactionList().SkippedBuiltinRedactors)
 			}
 		})
+	}
+}
+
+func TestBuiltinExclusionsUnnamedLogs(t *testing.T) {
+	t.Cleanup(redact.ResetRedactionList)
+	const file = "cluster-resources/pods/logs/default/example/server.log"
+	const alias = "example/server.log"
+	for _, dir := range []string{"", t.TempDir()} {
+		input := NewResult()
+		require.NoError(t, input.SaveResult(dir, file, strings.NewReader("password=original; clientID; legacy")))
+		require.NoError(t, input.SymLinkResult(dir, "/"+alias, file))
+		require.NoError(t, input.SymLinkResult(dir, "app/"+alias, file))
+		policy, err := redact.NewPolicy(v1beta2.RedactorSpec{
+			BuiltinRedactors: &v1beta2.BuiltinRedactors{ExcludeFiles: []string{"cluster-resources/**", alias, "app/**"}},
+			Redactors: []*v1beta2.Redact{
+				{FileSelector: v1beta2.FileSelector{File: alias}, Removals: v1beta2.Removals{Values: []string{"clientID"}}},
+				{FileSelector: v1beta2.FileSelector{File: "/" + alias}, Removals: v1beta2.Removals{Values: []string{"legacy"}}},
+			},
+		})
+		require.NoError(t, err)
+		policy.StartReport()
+		require.NoError(t, RedactResultWithPolicy(dir, input, policy))
+		r, err := input.GetReader(dir, "/"+alias)
+		require.NoError(t, err)
+		got, err := io.ReadAll(r)
+		require.NoError(t, err)
+		require.NoError(t, r.Close())
+		require.Equal(t, "password=original; ***HIDDEN***; ***HIDDEN***", string(got))
+		require.Equal(t, []string{"app/" + alias, file, alias}, policy.FinishReport().SkippedBuiltinRedactors)
 	}
 }
 
