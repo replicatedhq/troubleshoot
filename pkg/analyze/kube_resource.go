@@ -1,9 +1,11 @@
 package analyzer
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -115,48 +117,57 @@ func resourceItems(kind string, resource any) ([]any, error) {
 	return list, nil
 }
 
-func compareWhentoResource(w string, actual interface{}) (bool, error) {
+var resourceWhen = regexp.MustCompile(`^([!<>=]+)\s*(\S+)$`)
 
-	// check our "when" has operators
-	var whenSplit []string
-	if strings.ContainsAny(w, "!=<>") {
-		whenSplit = strings.Split(strings.TrimSpace(w), " ")
-	} else {
-		return false, errors.New("no operators found")
+func compareWhentoResource(when string, actual any) (bool, error) {
+	parts := resourceWhen.FindStringSubmatch(strings.TrimSpace(when))
+	if parts == nil {
+		return false, errors.New("expected a comparison operator and a value")
+	}
+	op, err := ParseComparisonOperator(parts[1])
+	if err != nil {
+		return false, err
 	}
 
-	// let's first check if we can cast "actual" as an int, that should inform us what comparison we're doing
-	actualAsInt, ok := actual.(int)
-	if ok {
-		// it's an int! we can do integer comparison here
-		// we're going to re-use an ill-fitting bit of code from the deployment analyzer for now
-		return compareActualToWhen(w, actualAsInt)
-	}
-
-	// if we've fallen through here we're going to have to try a bit harder to work out what we're comparing
-	// let's try making it a string
-	actualAsString, ok := actual.(string)
-	if !ok {
-		return false, errors.New("could not cast found value as string")
-	}
-
-	// now we can try checking if it's a "quantity"
-	actualASQuantity, err := resource.ParseQuantity(actualAsString)
-	if err == nil {
-		// it's probably a size, we can do some comparison here
-		// but I'm being lazy here so we'll convert our last argument to an int and throw it back at our existing int comparison function
-		whenAsQuantity, err := resource.ParseQuantity(whenSplit[1])
+	var order int
+	switch value := actual.(type) {
+	case int:
+		expected, err := strconv.Atoi(parts[2])
 		if err != nil {
-			// our when wasn't a size! naughty user
-			return false, errors.New("Cannot compare size with not size")
+			return false, fmt.Errorf("expected an integer: %w", err)
 		}
-		whenIntAsString := strconv.FormatInt(whenAsQuantity.Value(), 10)
-		// re-use that same compare function from earlier, might as well
-		return compareActualToWhen(whenSplit[0]+" "+whenIntAsString, int(actualASQuantity.Value()))
-
+		order = cmp.Compare(value, expected)
+	case string:
+		quantity, err := resource.ParseQuantity(value)
+		if err != nil {
+			return false, fmt.Errorf("invalid resource quantity: %w", err)
+		}
+		expected, err := resource.ParseQuantity(parts[2])
+		if err != nil {
+			return false, fmt.Errorf("invalid comparison quantity: %w", err)
+		}
+		// Value rounds fractional quantities such as CPU millicores to whole units.
+		order = quantity.Cmp(expected)
+	default:
+		return false, fmt.Errorf("expected an integer or a quantity, got %T", actual)
 	}
 
-	return false, errors.New("could not match comparison method for result")
+	switch op {
+	case Equal:
+		return order == 0, nil
+	case NotEqual:
+		return order != 0, nil
+	case LessThan:
+		return order < 0, nil
+	case LessThanOrEqual:
+		return order <= 0, nil
+	case GreaterThan:
+		return order > 0, nil
+	case GreaterThanOrEqual:
+		return order >= 0, nil
+	default:
+		return false, fmt.Errorf("unsupported comparison operator %q", parts[1])
+	}
 }
 
 func analyzeWhenField(actual interface{}, outcomes []*troubleshootv1beta2.Outcome, checkName string) (*AnalyzeResult, error) {

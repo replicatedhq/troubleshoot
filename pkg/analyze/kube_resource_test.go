@@ -555,6 +555,69 @@ func TestClusterResourceWarning(t *testing.T) {
 	require.Equal(t, "too few replicas", results[0].Message)
 }
 
+func TestClusterResourceQuantityOutcomes(t *testing.T) {
+	const data = `{"items":[{"metadata":{"name":"defaults"},"spec":{"limits":[{"default":{"cpu":"100m"}}]}}]}`
+	get := func(path string) ([]byte, error) {
+		require.Equal(t, "cluster-resources/limitranges/default.json", path)
+		return []byte(data), nil
+	}
+	for _, tc := range []struct {
+		when       string
+		fail, warn bool
+	}{
+		{"< 500m", true, false},
+		{"<500m", false, true},
+		{"<= 0.1", false, true},
+		{"> 50m", true, false},
+		{">=500m", false, false},
+		{"== 0.1", true, false},
+		{"!= 100m", false, false},
+	} {
+		t.Run(tc.when, func(t *testing.T) {
+			condition := &troubleshootv1beta2.SingleOutcome{When: tc.when, Message: "matched"}
+			outcome := &troubleshootv1beta2.Outcome{Warn: condition}
+			if tc.fail {
+				outcome = &troubleshootv1beta2.Outcome{Fail: condition}
+			}
+			a := &AnalyzeClusterResource{analyzer: &troubleshootv1beta2.ClusterResource{
+				Kind: "LimitRange", Name: "defaults", YamlPath: "spec.limits.[0].default.cpu",
+				Outcomes: []*troubleshootv1beta2.Outcome{
+					outcome,
+					{Pass: &troubleshootv1beta2.SingleOutcome{Message: "fallback"}},
+				},
+			}}
+			results, err := a.Analyze(get, nil)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			require.Equal(t, tc.fail, results[0].IsFail)
+			require.Equal(t, tc.warn, results[0].IsWarn)
+			require.Equal(t, !tc.fail && !tc.warn, results[0].IsPass)
+		})
+	}
+}
+
+func TestClusterResourceInvalidComparison(t *testing.T) {
+	for _, when := range []string{"<", ">=", "500m", ">< 5", "< 500m extra", "== banana"} {
+		_, err := compareWhentoResource(when, "100m")
+		require.Error(t, err, "when %q", when)
+	}
+}
+
+func TestClusterResourceInvalidIndex(t *testing.T) {
+	for _, path := range []string{"spec.versions.[1].name", "spec.versions.[-1].name", "status.conditions.[0]"} {
+		a := &AnalyzeClusterResource{analyzer: &troubleshootv1beta2.ClusterResource{
+			Kind: "CustomResourceDefinition", ClusterScoped: true, Name: "widgets.example.com", YamlPath: path,
+		}}
+		results, err := a.Analyze(func(string) ([]byte, error) {
+			return []byte(`{"items":[{"metadata":{"name":"widgets.example.com"},"spec":{"versions":[{"name":"v1"}]},"status":{"conditions":[]}}]}`), nil
+		}, nil)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		require.True(t, results[0].IsFail)
+		require.Equal(t, "YAML path provided is invalid", results[0].Message)
+	}
+}
+
 func TestClusterResourceMissingFromOlderBundle(t *testing.T) {
 	specs, _, err := parseAnalyzers(`apiVersion: troubleshoot.sh/v1beta2
 kind: SupportBundle
