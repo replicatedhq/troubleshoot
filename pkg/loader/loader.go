@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/replicatedhq/troubleshoot/pkg/types"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
@@ -25,7 +27,11 @@ import (
 )
 
 var decoder runtime.Decoder
-var strictDecoder runtime.Decoder
+var redactorDecoder runtime.Decoder
+
+// Only consult the declaration when invalid YAML prevents reading TypeMeta.
+// An unkeyed Secret can also contain binary data or arbitrary templates.
+var redactorDeclaration = regexp.MustCompile(`(?m)(?:^|[,{])\s*(?:---\s+)?["']?(?:kind["']?\s*:\s*["']?Redactor\b|(?:redactor-spec|builtinRedactors|redactors)["']?\s*:)`)
 
 // ErrInvalidRedactor marks failures that must not be treated as an optional
 // spec when the caller is collecting a bundle with explicit redaction rules.
@@ -43,14 +49,24 @@ func init() {
 	// Ensure v1beta3 Troubleshoot types are registered for decoding
 	_ = troubleshootv1beta3.AddToScheme(scheme.Scheme)
 	decoder = scheme.Codecs.UniversalDeserializer()
-	strictDecoder = serializer.NewCodecFactory(scheme.Scheme, serializer.EnableStrict).UniversalDeserializer()
+	// These versions share the same Redactor fields. Decode the original
+	// bytes so a conversion through a map cannot hide duplicate keys.
+	redactors := runtime.NewScheme()
+	for _, gv := range []schema.GroupVersion{
+		troubleshootv1beta2.SchemeGroupVersion, troubleshootv1beta3.SchemeGroupVersion,
+		{Group: "troubleshoot.replicated.com", Version: "v1beta1"},
+		{Group: "troubleshoot.replicated.com", Version: "v1beta2"}, // legacy --dry-run
+	} {
+		redactors.AddKnownTypes(gv, &troubleshootv1beta2.Redactor{})
+	}
+	redactorDecoder = serializer.NewCodecFactory(redactors, serializer.EnableStrict).UniversalDeserializer()
 }
 
+// Inspect just the kind before decoding. Unrelated resources may have any
+// shape for fields such as data and stringData.
 type parsedDoc struct {
-	Kind       string            `json:"kind" yaml:"kind"`
-	APIVersion string            `json:"apiVersion" yaml:"apiVersion"`
-	Data       map[string]any    `json:"data" yaml:"data"`
-	StringData map[string]string `json:"stringData" yaml:"stringData"`
+	Kind       string `json:"kind"`
+	APIVersion string `json:"apiVersion"`
 }
 
 type LoadOptions struct {
@@ -133,6 +149,10 @@ type TroubleshootKinds struct {
 	RedactorsV1Beta2        []troubleshootv1beta2.Redactor
 	RemoteCollectorsV1Beta2 []troubleshootv1beta2.RemoteCollector
 	SupportBundlesV1Beta2   []troubleshootv1beta2.SupportBundle
+
+	// Ignore extra fields on legacy inputs, but reject them when any source
+	// disables built-ins. A misspelled rule could otherwise expose a value.
+	redactorFieldErr error
 }
 
 // PreflightDocument holds one application preflight in input order. Exactly
@@ -176,6 +196,7 @@ func (kinds *TroubleshootKinds) Add(other *TroubleshootKinds) {
 	kinds.PreflightDocuments = append(kinds.PreflightDocuments, other.PreflightDocuments...)
 	kinds.SkippedPreflights = stderrors.Join(kinds.SkippedPreflights, other.SkippedPreflights)
 	kinds.RedactorsV1Beta2 = append(kinds.RedactorsV1Beta2, other.RedactorsV1Beta2...)
+	kinds.redactorFieldErr = stderrors.Join(kinds.redactorFieldErr, other.redactorFieldErr)
 	kinds.RemoteCollectorsV1Beta2 = append(kinds.RemoteCollectorsV1Beta2, other.RemoteCollectorsV1Beta2...)
 	kinds.SupportBundlesV1Beta2 = append(kinds.SupportBundlesV1Beta2, other.SupportBundlesV1Beta2...)
 }
@@ -221,16 +242,37 @@ type specLoader struct {
 	redactorsOnly   bool
 }
 
-// LoadRedactors decodes one document from a bundle or redactor source.
-// Only redactor-spec is relevant in a Secret or ConfigMap. Other keys can
-// contain unrelated specs requiring cluster access.
-func LoadRedactors(doc string) ([]troubleshootv1beta2.Redactor, error) {
+// LoadRedactors uses the same document and wrapper handling as collection,
+// without resolving references or running validation for unrelated kinds.
+func LoadRedactors(docs ...string) (*TroubleshootKinds, error) {
 	l := specLoader{strictRedactors: true, redactorsOnly: true}
-	kinds, err := l.loadFromStrings(doc)
-	if err != nil {
-		return nil, err
+	return l.loadFromStrings(docs...)
+}
+
+// AddUpstreamRedactors appends custom rules after all explicit rules.
+// A referenced bundle cannot disable built-ins.
+func (k *TroubleshootKinds) AddUpstreamRedactors(other *TroubleshootKinds) {
+	for _, r := range other.RedactorsV1Beta2 {
+		r.Spec.BuiltinRedactors = nil
+		k.RedactorsV1Beta2 = append(k.RedactorsV1Beta2, r)
 	}
-	return kinds.RedactorsV1Beta2, nil
+	k.redactorFieldErr = stderrors.Join(k.redactorFieldErr, other.redactorFieldErr)
+}
+
+// MergedRedactor preserves the first object's metadata and the order of rules.
+// An exclusion may depend on a custom rule in another document or source.
+func (k *TroubleshootKinds) MergedRedactor() (*troubleshootv1beta2.Redactor, error) {
+	if len(k.RedactorsV1Beta2) == 0 {
+		return nil, nil
+	}
+	r := k.RedactorsV1Beta2[0].DeepCopy()
+	for _, next := range k.RedactorsV1Beta2[1:] {
+		r.Spec.AppendRules(next.Spec)
+	}
+	if b := r.Spec.BuiltinRedactors; b != nil && len(b.ExcludeFiles) > 0 && k.redactorFieldErr != nil {
+		return nil, k.redactorFieldErr
+	}
+	return r, nil
 }
 
 // loadFromStrings accepts a list of strings (exploded) which should be yaml documents
@@ -255,15 +297,7 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 
 		err := yaml.Unmarshal([]byte(rawDoc), &parsed)
 		if err != nil {
-			if l.strictRedactors {
-				// An unkeyed Secret or ConfigMap argument can include arbitrary
-				// values alongside specs. A scalar value isn't a manifest.
-				var value any
-				if !l.strict && yaml.Unmarshal([]byte(rawDoc), &value) == nil {
-					if _, object := value.(map[string]any); !object {
-						continue
-					}
-				}
+			if l.strictRedactors && redactorDeclaration.MatchString(rawDoc) {
 				return nil, redactorError(index+1, "check YAML syntax and document fields")
 			}
 			if !l.strict {
@@ -273,15 +307,10 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 		}
 
 		if isConfigMap(parsed) || isSecret(parsed) {
-			_, data := parsed.Data[constants.RedactorKey]
-			_, stringData := parsed.StringData[constants.RedactorKey]
-			if l.redactorsOnly && !data && !stringData {
-				continue
-			}
 			// Extract specs from configmap or secret
 			obj, _, err := decoder.Decode([]byte(rawDoc), nil, nil)
 			if err != nil {
-				if l.strictRedactors {
+				if l.strictRedactors && (strings.Contains(rawDoc, constants.RedactorKey) || strings.Contains(rawDoc, constants.SupportBundleKey)) {
 					return nil, redactorError(index+1, "cannot decode Secret or ConfigMap")
 				}
 				if !l.strict {
@@ -295,18 +324,16 @@ func (l *specLoader) loadFromStrings(rawSpecs ...string) (*TroubleshootKinds, er
 			// 3. Extract the raw troubleshoot specs
 			switch v := obj.(type) {
 			case *v1.ConfigMap:
-				splitdocs = append(splitdocs, specsFromData(v.Data, l.redactorsOnly)...)
+				splitdocs = append(splitdocs, specsFromData(v.Data)...)
 			case *v1.Secret:
-				splitdocs = append(splitdocs, specsFromData(v.Data, l.redactorsOnly)...)
-				splitdocs = append(splitdocs, specsFromData(v.StringData, l.redactorsOnly)...)
+				splitdocs = append(splitdocs, specsFromData(v.Data)...)
+				splitdocs = append(splitdocs, specsFromData(v.StringData)...)
 			default:
 				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, errors.Errorf("%T type is not a Secret or ConfigMap", v))
 			}
-		} else if parsed.APIVersion == constants.Troubleshootv1beta3Kind || parsed.APIVersion == constants.Troubleshootv1beta2Kind || parsed.APIVersion == constants.Troubleshootv1beta1Kind {
+		} else if (l.strictRedactors && parsed.Kind == "Redactor") || parsed.APIVersion == constants.Troubleshootv1beta3Kind || parsed.APIVersion == constants.Troubleshootv1beta2Kind || parsed.APIVersion == constants.Troubleshootv1beta1Kind {
 			// If it's not a configmap or secret, just append it to the splitdocs
 			splitdocs = append(splitdocs, rawDoc)
-		} else if l.strictRedactors && parsed.Kind == "Redactor" {
-			return nil, redactorError(index+1, "check apiVersion")
 		} else {
 			klog.V(2).Infof("Skip loading %q kind", parsed.Kind)
 		}
@@ -323,7 +350,7 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 		// Check if this is a v1beta3 spec
 		parsed := &parsedDoc{}
 		err := yaml.Unmarshal([]byte(doc), &parsed)
-		if err != nil && l.strictRedactors {
+		if err != nil && l.strictRedactors && redactorDeclaration.MatchString(doc) {
 			return nil, redactorError(index+1, "check YAML syntax and document fields")
 		}
 		if parsed == nil {
@@ -334,18 +361,31 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 		if err == nil && l.preflightsOnly && parsed.Kind != "Preflight" && parsed.Kind != "HostPreflight" {
 			continue
 		}
-		docDecoder := decoder
-		if l.strictRedactors && parsed.Kind == "Redactor" {
-			docDecoder = strictDecoder
-			// Version conversion goes through a map, discarding duplicate keys.
-			// Check the original first when the decoder won't see it verbatim.
-			if parsed.APIVersion != constants.Troubleshootv1beta2Kind {
-				if _, err := yaml.YAMLToJSONStrict([]byte(doc)); err != nil {
-					return nil, redactorError(index+1, "check for duplicate fields")
+		if l.strictRedactors {
+			if parsed.Kind == "Redactor" {
+				obj, _, err := redactorDecoder.Decode([]byte(doc), nil, nil)
+				if runtime.IsStrictDecodingError(err) {
+					// Kubernetes still returns the object with known fields populated.
+					kinds.redactorFieldErr = redactorError(index+1, "check field names and duplicate keys")
+				} else if err != nil {
+					return nil, redactorError(index+1, "check apiVersion and field types")
 				}
+				r, ok := obj.(*troubleshootv1beta2.Redactor)
+				if !ok {
+					return nil, redactorError(index+1, "expected Redactor")
+				}
+				r.APIVersion = constants.Troubleshootv1beta2Kind
+				kinds.RedactorsV1Beta2 = append(kinds.RedactorsV1Beta2, *r)
+				continue
 			}
-		} else if l.redactorsOnly {
-			return nil, redactorError(index+1, "expected Redactor")
+			// Reject a typo in a Troubleshoot kind when using exclusions, but
+			// leave valid unrelated documents to their own loaders.
+			if strings.HasPrefix(parsed.APIVersion, "troubleshoot.") && !scheme.Scheme.Recognizes(troubleshootv1beta2.SchemeGroupVersion.WithKind(parsed.Kind)) {
+				kinds.redactorFieldErr = redactorError(index+1, "check kind")
+			}
+			if l.redactorsOnly {
+				continue
+			}
 		}
 		if err == nil && parsed.APIVersion == constants.Troubleshootv1beta3Kind {
 			// Only handle v1beta3 SupportBundle specially (to resolve valueFrom and convert)
@@ -372,7 +412,7 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 				err = errors.Wrapf(err, "failed to convert doc to troubleshoot.sh/v1beta2 kind: '\n%s'", doc)
 			}
 		} else {
-			obj, _, err = docDecoder.Decode(converted, nil, nil)
+			obj, _, err = decoder.Decode(converted, nil, nil)
 			// Preserve the legacy path for scalar-only preflights. Decode
 			// references without looking up their values until execution.
 			if err != nil && v3Preflight {
@@ -390,9 +430,6 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 			}
 		}
 		if err != nil {
-			if l.strictRedactors && (parsed.Kind == "Redactor" || parsed.Kind == "" || runtime.IsNotRegisteredError(err)) {
-				return nil, redactorError(index+1, "check kind, field names, duplicate keys and field types")
-			}
 			if v3Preflight {
 				kinds.SkippedPreflights = stderrors.Join(kinds.SkippedPreflights, err)
 			}
@@ -584,11 +621,8 @@ func isConfigMap(parsedDocHead parsedDoc) bool {
 	return false
 }
 
-func specsFromData[T string | []byte](data map[string]T, redactorsOnly bool) []string {
+func specsFromData[T string | []byte](data map[string]T) []string {
 	keys := []string{constants.SupportBundleKey, constants.RedactorKey, constants.PreflightKey, constants.PreflightKey2}
-	if redactorsOnly {
-		keys = []string{constants.RedactorKey}
-	}
 	var docs []string
 	for _, key := range keys {
 		if value, ok := data[key]; ok {

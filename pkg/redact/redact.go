@@ -21,7 +21,7 @@ const (
 )
 
 var (
-	allRedactions = newReport()
+	allRedactions = &report{list: newRedactionList()}
 
 	// A regex cache to avoid recompiling the same regexes over and over
 	regexCache     = map[string]*regexp.Regexp{}
@@ -91,11 +91,11 @@ type report struct {
 	list RedactionList
 }
 
-func newReport() *report {
-	return &report{list: RedactionList{
+func newRedactionList() RedactionList {
+	return RedactionList{
 		ByRedactor: map[string][]Redaction{},
 		ByFile:     map[string][]Redaction{},
-	}}
+	}
 }
 
 type Redaction struct {
@@ -136,11 +136,6 @@ type Policy struct {
 	report     *report
 }
 
-// StartReport isolates this collection from other concurrent SDK calls.
-func (p *Policy) StartReport() {
-	p.report = newReport()
-}
-
 // FinishReport returns this collection's report after all workers have
 // finished. Preserve the last result for legacy GetRedactionList callers.
 func (p Policy) FinishReport() RedactionList {
@@ -151,13 +146,14 @@ func (p Policy) FinishReport() RedactionList {
 	// protected by the legacy report's mutex.
 	p.report.mu.Lock()
 	result := p.report.list
-	p.report.list = newReport().list
+	p.report.list = newRedactionList()
 	p.report.mu.Unlock()
 
+	slices.Sort(result.SkippedBuiltinRedactors)
+	result.SkippedBuiltinRedactors = slices.Compact(result.SkippedBuiltinRedactors)
 	allRedactions.mu.Lock()
 	allRedactions.list = result.snapshot()
 	allRedactions.mu.Unlock()
-	result.sortSkipped()
 	return result
 }
 
@@ -168,9 +164,13 @@ func (p Policy) WithoutExclusions() Policy {
 	return p
 }
 
-// NewPolicy validates all exclusions before collection begins.
+func (p Policy) HasExclusions() bool {
+	return len(p.exclusions) > 0
+}
+
+// NewPolicy validates exclusions and starts a separate report for this bundle.
 func NewPolicy(spec troubleshootv1beta2.RedactorSpec) (Policy, error) {
-	p := Policy{Custom: spec.Redactors}
+	p := Policy{Custom: spec.Redactors, report: &report{list: newRedactionList()}}
 	if spec.BuiltinRedactors != nil {
 		for i, pattern := range spec.BuiltinRedactors.ExcludeFiles {
 			g, err := glob.Compile(pattern, '/')
@@ -221,7 +221,7 @@ func (p Policy) ForFile(path string, aliases []string) (FileRedactor, error) {
 	// and reports, and accept either spelling in existing custom selectors.
 	selectors := aliases
 	const podLogs = constants.CLUSTER_RESOURCES_DIR + "/" + constants.CLUSTER_RESOURCES_PODS_LOGS + "/"
-	if len(aliases) > 0 && strings.HasPrefix(filepath.ToSlash(path), podLogs) {
+	if p.HasExclusions() && len(aliases) > 0 && strings.HasPrefix(filepath.ToSlash(path), podLogs) {
 		aliases = slices.Clone(aliases)
 		selectors = make([]string, 0, 2*len(aliases))
 		for i, alias := range aliases {
@@ -282,9 +282,7 @@ func (f FileRedactor) Redact(input io.Reader) io.Reader {
 func GetRedactionList() RedactionList {
 	allRedactions.mu.Lock()
 	defer allRedactions.mu.Unlock()
-	report := allRedactions.list.snapshot()
-	report.sortSkipped()
-	return report
+	return allRedactions.list.snapshot()
 }
 
 func (report RedactionList) snapshot() RedactionList {
@@ -296,14 +294,9 @@ func (report RedactionList) snapshot() RedactionList {
 	return report
 }
 
-func (report *RedactionList) sortSkipped() {
-	slices.Sort(report.SkippedBuiltinRedactors)
-	report.SkippedBuiltinRedactors = slices.Compact(report.SkippedBuiltinRedactors)
-}
-
 func ResetRedactionList() {
 	allRedactions.mu.Lock()
-	allRedactions.list = newReport().list
+	allRedactions.list = newRedactionList()
 	allRedactions.mu.Unlock()
 
 	// Clear the regex cache as well. We do not want

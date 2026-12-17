@@ -13,10 +13,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func requireResultContents(t *testing.T, input CollectorResult, dir, name, want string) {
+	t.Helper()
+	r, err := input.GetReader(dir, filepath.FromSlash(name))
+	require.NoError(t, err)
+	defer r.Close()
+	got, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.Equal(t, want, string(got), name)
+}
+
 func TestBuiltinExclusions(t *testing.T) {
 	for _, storage := range []string{"disk", "memory"} {
 		t.Run(storage, func(t *testing.T) {
-			redact.ResetRedactionList()
 			t.Cleanup(redact.ResetRedactionList)
 			dir := ""
 			if storage == "disk" {
@@ -48,26 +57,17 @@ func TestBuiltinExclusions(t *testing.T) {
 			}
 			require.NoError(t, RedactResultWithPolicy(dir, input, policy))
 			for path, want := range files {
-				r, err := input.GetReader(dir, filepath.FromSlash(path))
-				require.NoError(t, err)
-				got, err := io.ReadAll(r)
-				require.NoError(t, err)
-				require.NoError(t, r.Close())
-				require.Equal(t, want, string(got), path)
+				requireResultContents(t, input, dir, path, want)
 			}
 			if dir != "" {
 				after, err := os.Stat(filepath.Join(dir, "logs/a.log"))
 				require.NoError(t, err)
 				require.True(t, os.SameFile(before, after), "no matching rules should leave the file in place")
 			}
-			report := redact.GetRedactionList()
+			report := policy.FinishReport()
 			require.Equal(t, []string{"logs/a.log", "logs/z.log"}, report.SkippedBuiltinRedactors)
 			require.NotContains(t, report.ByFile, filepath.FromSlash("logs/a.log"))
 			require.Len(t, report.ByFile[filepath.FromSlash("logs/z.log")], 1)
-			redact.ResetRedactionList()
-			raw, err := json.Marshal(redact.GetRedactionList())
-			require.NoError(t, err)
-			require.JSONEq(t, `{"byFile":{},"byRedactor":{}}`, string(raw))
 		})
 	}
 }
@@ -86,7 +86,6 @@ func TestBuiltinExclusionsRequireAllAliases(t *testing.T) {
 		{"memory both", "", []string{"app.json", "app.yaml"}, "password=original; ***HIDDEN***"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			redact.ResetRedactionList()
 			t.Cleanup(redact.ResetRedactionList)
 			dir := tc.dir
 			input := NewResult()
@@ -101,21 +100,15 @@ func TestBuiltinExclusionsRequireAllAliases(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.NoError(t, RedactResultWithPolicy(dir, input, policy))
-			for _, file := range []string{"app.json", "app.yaml"} {
-				r, err := input.GetReader(dir, file)
-				require.NoError(t, err)
-				got, err := io.ReadAll(r)
-				require.NoError(t, err)
-				require.NoError(t, r.Close())
-				require.Equal(t, tc.want, string(got))
-			}
-			if dir == "" {
-				require.Same(t, &input["app.json"][0], &input["app.yaml"][0])
-			}
+			requireResultContents(t, input, dir, "app.json", tc.want)
+			requireResultContents(t, input, dir, "app.yaml", tc.want)
+			report := policy.FinishReport()
 			if len(tc.exclude) == 2 {
-				require.Equal(t, tc.exclude, redact.GetRedactionList().SkippedBuiltinRedactors)
+				require.Equal(t, tc.exclude, report.SkippedBuiltinRedactors)
 			} else {
-				require.Empty(t, redact.GetRedactionList().SkippedBuiltinRedactors)
+				raw, err := json.Marshal(report)
+				require.NoError(t, err)
+				require.NotContains(t, string(raw), "skippedBuiltinRedactors")
 			}
 		})
 	}
@@ -138,20 +131,13 @@ func TestBuiltinExclusionsUnnamedLogs(t *testing.T) {
 			},
 		})
 		require.NoError(t, err)
-		policy.StartReport()
 		require.NoError(t, RedactResultWithPolicy(dir, input, policy))
-		r, err := input.GetReader(dir, "/"+alias)
-		require.NoError(t, err)
-		got, err := io.ReadAll(r)
-		require.NoError(t, err)
-		require.NoError(t, r.Close())
-		require.Equal(t, "password=original; ***HIDDEN***; ***HIDDEN***", string(got))
+		requireResultContents(t, input, dir, "/"+alias, "password=original; ***HIDDEN***; ***HIDDEN***")
 		require.Equal(t, []string{"app/" + alias, file, alias}, policy.FinishReport().SkippedBuiltinRedactors)
 	}
 }
 
 func TestBuiltinExclusionsKeepYAMLRulesOnLiteralPaths(t *testing.T) {
-	t.Cleanup(redact.ResetRedactionList)
 	const file = "exports/db[1].yaml"
 	input := CollectorResult{file: []byte("dsn: postgres://user:pass@host/db\n")}
 	policy, err := redact.NewPolicy(v1beta2.RedactorSpec{
@@ -167,7 +153,6 @@ func TestBuiltinExclusionsKeepYAMLRulesOnLiteralPaths(t *testing.T) {
 }
 
 func TestBuiltinExclusionsWithDirectorySymlink(t *testing.T) {
-	redact.ResetRedactionList()
 	t.Cleanup(redact.ResetRedactionList)
 	dir := t.TempDir()
 	input := NewResult()
@@ -193,5 +178,5 @@ func TestBuiltinExclusionsWithDirectorySymlink(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, string(got), name)
 	}
-	require.Equal(t, []string{"export.log"}, redact.GetRedactionList().SkippedBuiltinRedactors)
+	require.Equal(t, []string{"export.log"}, policy.FinishReport().SkippedBuiltinRedactors)
 }

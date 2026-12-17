@@ -166,10 +166,30 @@ func TestRedactResultSymlinkTargetOnce(t *testing.T) {
 	require.Len(t, redact.GetRedactionList().ByFile["app.json"], 1)
 }
 
-func TestRedactResultArchive(t *testing.T) {
+func TestRedactResultSharedBuffer(t *testing.T) {
 	redact.ResetRedactionList()
 	t.Cleanup(redact.ResetRedactionList)
-	dir := t.TempDir()
+	buf := []byte("customer")
+	input := CollectorResult{"a.log": buf, "b.log": buf}
+	require.NoError(t, RedactResult("", input, []*troubleshootv1beta2.Redact{{
+		FileSelector: troubleshootv1beta2.FileSelector{File: "b.log"},
+		Removals:     troubleshootv1beta2.Removals{Values: []string{"customer"}},
+	}}))
+	require.Equal(t, "customer", string(input["a.log"]))
+	require.Equal(t, "***HIDDEN***", string(input["b.log"]))
+	require.Len(t, redact.GetRedactionList().ByFile["b.log"], 1)
+}
+
+func TestRedactResultArchive(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Run("disk", func(t *testing.T) { checkArchive(t, t.TempDir()) })
+	t.Run("memory", func(t *testing.T) { checkArchive(t, "") })
+	require.NoFileExists(t, "logs.tar")
+}
+
+func checkArchive(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(redact.ResetRedactionList)
 	var archive bytes.Buffer
 	w := tar.NewWriter(&archive)
 	const log = "password=original;"
@@ -179,16 +199,16 @@ func TestRedactResultArchive(t *testing.T) {
 	require.NoError(t, w.Close())
 	input := NewResult()
 	require.NoError(t, input.SaveResult(dir, "logs.tar", &archive))
+	require.NoError(t, input.SymLinkResult(dir, "alias.log", "logs.tar"))
 	policy, err := redact.NewPolicy(troubleshootv1beta2.RedactorSpec{
-		BuiltinRedactors: &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: []string{"logs.tar", "app.log"}},
+		BuiltinRedactors: &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: []string{"logs.tar", "alias.log", "app.log"}},
 	})
 	require.NoError(t, err)
-	policy.StartReport()
 	require.NoError(t, RedactResultWithPolicy(dir, input, policy))
 	report := policy.FinishReport()
 	require.Empty(t, report.SkippedBuiltinRedactors)
 	require.Len(t, report.ByFile["app.log"], 1)
-	f, err := input.GetReader(dir, "logs.tar")
+	f, err := input.GetReader(dir, "alias.log")
 	require.NoError(t, err)
 	defer f.Close()
 	r := tar.NewReader(f)

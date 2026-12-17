@@ -11,14 +11,20 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func TestStrictRedactorFields(t *testing.T) {
+func TestRedactorValidationWithExclusions(t *testing.T) {
+	const exclusion = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec: {builtinRedactors: {excludeFiles: ['*.log']}}"
 	for _, doc := range []string{
 		"apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{removals: {value: [clientID]}}]",
 		"apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{removals: {Values: [clientID]}}]",
 		"apiVersion: troubleshoot.sh/v1beta3\nkind: Redactor\nspec:\n  redactors: [{removals: {values: [clientID]}}]\n  redactors: []",
 		`{"apiVersion":"troubleshoot.sh/v1beta2","kind":"Redactor","spec":{"redactors":[{"removals":{"values":["clientID"]}}],"redactors":[]}}`,
 	} {
-		_, err := LoadSpecs(context.Background(), LoadOptions{RawSpec: doc, StrictRedactors: true})
+		kinds, err := LoadRedactors(doc)
+		require.NoError(t, err)
+		another, err := LoadRedactors(exclusion)
+		require.NoError(t, err)
+		kinds.Add(another)
+		_, err = kinds.MergedRedactor()
 		require.ErrorIs(t, err, ErrInvalidRedactor)
 		require.NotContains(t, err.Error(), "clientID")
 	}

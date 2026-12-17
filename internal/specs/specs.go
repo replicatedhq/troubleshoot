@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,7 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/yaml"
 )
 
 // SplitTroubleshootSecretLabelSelector splits a label selector into two selectors, if applicable:
@@ -85,28 +83,6 @@ func LoadPreflightsFromCLIArgs(ctx context.Context, client kubernetes.Interface,
 	return loadFromCLIArgs(ctx, client, args, vp, true)
 }
 
-var specDeclaration = regexp.MustCompile(`(?m)(?:^|[,{])\s*(?:---\s+)?(?:["']?kind["']?\s*:\s*["']?Redactor\b|["']?apiVersion["']?\s*:\s*["']?troubleshoot\.)`)
-
-// An unkeyed Secret or ConfigMap may contain passwords, templates or binary
-// data. Keep specs under custom keys and let the strict loader diagnose
-// malformed redactors, including those with invalid YAML.
-func isSpecEntry(key, value string) bool {
-	if key == constants.RedactorKey || key == constants.SupportBundleKey {
-		return true
-	}
-	for _, doc := range util.SplitYAML(value) {
-		var meta metav1.TypeMeta
-		if err := yaml.Unmarshal([]byte(doc), &meta); err != nil {
-			if specDeclaration.MatchString(doc) {
-				return true
-			}
-		} else if meta.APIVersion != "" || meta.Kind == "Redactor" {
-			return true
-		}
-	}
-	return false
-}
-
 func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []string, vp *viper.Viper, preflightsOnly bool) (*loader.TroubleshootKinds, error) {
 	// Let's always ensure we have a context
 	if ctx == nil {
@@ -115,7 +91,6 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 
 	allURLSpecs := loader.NewTroubleshootKinds()
 	redactorSpecs := loader.NewTroubleshootKinds()
-	rawSpecs := []string{}
 	loadOptions := loader.LoadOptions{
 		Client:          client,
 		Namespace:       vp.GetString("namespace"),
@@ -123,11 +98,13 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 		StrictRedactors: !preflightsOnly,
 	}
 
-	redactors := vp.GetStringSlice("redactors")
-	for _, v := range args {
-		explicitRedactor := !preflightsOnly && slices.Contains(redactors, v)
-		fromURL := false
-		rawStart := len(rawSpecs)
+	sources := args
+	if !preflightsOnly {
+		sources = slices.Concat(args, vp.GetStringSlice("redactors"))
+	}
+	for i, v := range sources {
+		explicitRedactor := i >= len(args)
+		var rawSpecs []string
 		if strings.HasPrefix(v, "secret/") {
 			// format secret/namespace-name/secret-name[/data-key]
 			pathParts := strings.Split(v, "/")
@@ -150,10 +127,9 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 					rawSpecs = append(rawSpecs, string(spec))
 				}
 			} else {
-				for key, spec := range data {
-					if preflightsOnly || isSpecEntry(key, string(spec)) {
-						rawSpecs = append(rawSpecs, string(spec))
-					}
+				// Append all data in the secret. Some may not be specs, but that's ok. They will be ignored.
+				for _, spec := range data {
+					rawSpecs = append(rawSpecs, string(spec))
 				}
 			}
 		} else if strings.HasPrefix(v, "configmap/") {
@@ -178,10 +154,9 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 					rawSpecs = append(rawSpecs, spec)
 				}
 			} else {
-				for key, spec := range data {
-					if preflightsOnly || isSpecEntry(key, spec) {
-						rawSpecs = append(rawSpecs, spec)
-					}
+				// Append all data in the configmap. Some may not be specs, but that's ok. They will be ignored.
+				for _, spec := range data {
+					rawSpecs = append(rawSpecs, spec)
 				}
 			}
 		} else if _, err := os.Stat(v); err == nil {
@@ -238,49 +213,53 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 					fmt.Println(color.YellowString("failed to download spec from URI %q: %v\n", v, err))
 					continue
 				}
-				rawSpecs = append(rawSpecs, rawURLSpec)
-				fromURL = true
+				if preflightsOnly || explicitRedactor {
+					// Keep URL inputs in argument order alongside files and stdin.
+					rawSpecs = append(rawSpecs, rawURLSpec)
+				} else {
+					// load URL spec first to remove URI key from the spec
+					urlLoadOptions := loadOptions
+					urlLoadOptions.RawSpecs = []string{rawURLSpec}
+					urlSpec, err := loader.LoadSpecs(ctx, urlLoadOptions)
+					if errors.Is(err, loader.ErrInvalidRedactor) {
+						return nil, err
+					}
+					if err != nil {
+						fmt.Println(color.YellowString("failed to load spec from URI %q: %v\n", v, err))
+						continue
+					}
+					// remove URI key from the spec if any
+					for i := range urlSpec.SupportBundlesV1Beta2 {
+						urlSpec.SupportBundlesV1Beta2[i].Spec.Uri = ""
+					}
+
+					allURLSpecs.Add(urlSpec)
+				}
 			}
 		}
-		// Keep preflights in argument order. Validate each --redactors source
-		// separately so another source can't hide an empty or invalid one.
-		if preflightsOnly || (!fromURL && !explicitRedactor) {
+		if !explicitRedactor {
+			loadOptions.RawSpecs = append(loadOptions.RawSpecs, rawSpecs...)
 			continue
 		}
-		source := loadOptions
-		source.RawSpecs = rawSpecs[rawStart:]
-		rawSpecs = rawSpecs[:rawStart]
-		unkeyed := (strings.HasPrefix(v, "configmap/") || strings.HasPrefix(v, "secret/")) && strings.Count(v, "/") == 2
-		source.Strict = explicitRedactor && !unkeyed
-		kinds, err := loader.LoadSpecs(ctx, source)
-		if errors.Is(err, loader.ErrInvalidRedactor) {
+
+		// A --redactors source must supply rules, even if another source
+		// already did. Ignore any collectors packaged alongside the rules.
+		rules, err := loader.LoadRedactors(rawSpecs...)
+		if err != nil {
 			return nil, err
 		}
-		if explicitRedactor && (err != nil || len(kinds.RedactorsV1Beta2) == 0) {
+		if len(rules.RedactorsV1Beta2) == 0 {
 			return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, loader.ErrInvalidRedactor)
 		}
-		if err != nil {
-			fmt.Println(color.YellowString("failed to load spec from URI %q: %v\n", v, err))
-			continue
-		}
-		if fromURL {
-			// Never follow a second URI from a downloaded spec.
-			for i := range kinds.SupportBundlesV1Beta2 {
-				kinds.SupportBundlesV1Beta2[i].Spec.Uri = ""
-			}
-			allURLSpecs.Add(kinds)
-		} else {
-			redactorSpecs.Add(kinds)
-		}
+		redactorSpecs.Add(rules)
 	}
 
-	loadOptions.RawSpecs = rawSpecs
 	kinds, err := loader.LoadSpecs(ctx, loadOptions)
 	if err != nil {
 		return nil, err
 	}
-	kinds.Add(redactorSpecs)
 	kinds.Add(allURLSpecs)
+	kinds.Add(redactorSpecs)
 
 	if !preflightsOnly && vp.GetBool("load-cluster-specs") {
 		clusterKinds, err := LoadFromCluster(ctx, client, vp.GetStringSlice("selector"), vp.GetString("namespace"))
@@ -314,13 +293,11 @@ func redactorDownloadError(host string, err error) error {
 	if errors.As(err, &exitErr) {
 		code = exitErr.ExitStatus()
 	}
-	reason := err.Error()
-	var requestErr *url.Error
-	if errors.As(err, &requestErr) {
-		reason = requestErr.Err.Error()
-	}
-	if strings.ContainsAny(reason, "/?@") || strings.Contains(reason, "Location") {
-		reason = "request failed"
+	reason := "request failed"
+	if errors.Is(err, context.Canceled) {
+		reason = context.Canceled.Error()
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		reason = context.DeadlineExceeded.Error()
 	}
 	return &types.ExitCodeError{
 		Code: code,

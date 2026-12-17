@@ -83,15 +83,7 @@ func runTroubleshoot(v *viper.Viper, args []string) error {
 
 	// For --dry-run, we want to print the yaml and exit
 	if v.GetBool("dry-run") {
-		k := loader.TroubleshootKinds{
-			SupportBundlesV1Beta2: []troubleshootv1beta2.SupportBundle{*mainBundle},
-		}
-		// If we have redactors, add them to the temp kinds object
-		if len(additionalRedactors.Spec.Redactors) > 0 || additionalRedactors.Spec.BuiltinRedactors != nil {
-			k.RedactorsV1Beta2 = []troubleshootv1beta2.Redactor{*additionalRedactors}
-		}
-
-		out, err := k.ToYaml()
+		out, err := dryRunYAML(mainBundle, additionalRedactors)
 		if err != nil {
 			return types.NewExitCodeError(constants.EXIT_CODE_CATCH_ALL, errors.Wrap(err, "failed to convert specs to yaml"))
 		}
@@ -316,6 +308,14 @@ the %s Admin Console to begin analysis.`
 	return nil
 }
 
+func dryRunYAML(bundle *troubleshootv1beta2.SupportBundle, rules *troubleshootv1beta2.Redactor) (string, error) {
+	kinds := loader.TroubleshootKinds{SupportBundlesV1Beta2: []troubleshootv1beta2.SupportBundle{*bundle}}
+	if len(rules.Spec.Redactors) > 0 || rules.Spec.BuiltinRedactors != nil {
+		kinds.RedactorsV1Beta2 = []troubleshootv1beta2.Redactor{*rules}
+	}
+	return kinds.ToYaml()
+}
+
 // loadSupportBundleSpecsFromURIs loads support bundle specs from URIs
 func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.TroubleshootKinds) error {
 	moreKinds := loader.NewTroubleshootKinds()
@@ -359,12 +359,7 @@ func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.Troublesh
 
 		// finally append the uri spec
 		moreKinds.SupportBundlesV1Beta2 = append(moreKinds.SupportBundlesV1Beta2, k.SupportBundlesV1Beta2...)
-		// A referenced bundle can add custom rules, but only explicitly
-		// supplied specs may disable built-in redaction.
-		for _, r := range k.RedactorsV1Beta2 {
-			r.Spec.BuiltinRedactors = nil
-			kinds.RedactorsV1Beta2 = append(kinds.RedactorsV1Beta2, r)
-		}
+		kinds.AddUpstreamRedactors(k)
 	}
 
 	kinds.SupportBundlesV1Beta2 = moreKinds.SupportBundlesV1Beta2
@@ -373,15 +368,8 @@ func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.Troublesh
 }
 
 func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) (*troubleshootv1beta2.SupportBundle, *troubleshootv1beta2.Redactor, error) {
-	var (
-		kinds     = loader.NewTroubleshootKinds()
-		vp        = viper.GetViper()
-		redactors = vp.GetStringSlice("redactors")
-		allArgs   = append(args, redactors...)
-		err       error
-	)
-
-	kinds, err = specs.LoadFromCLIArgs(ctx, client, allArgs, vp)
+	vp := viper.GetViper()
+	kinds, err := specs.LoadFromCLIArgs(ctx, client, args, vp)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "failed to load specs from CLI args")
 	}
@@ -486,8 +474,12 @@ func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) 
 			Name: "merged-redactors-spec",
 		},
 	}
-	for _, r := range kinds.RedactorsV1Beta2 {
-		additionalRedactors.Spec.AppendRules(r.Spec)
+	rules, err := kinds.MergedRedactor()
+	if err != nil {
+		return nil, nil, err
+	}
+	if rules != nil {
+		additionalRedactors.Spec.AppendRules(rules.Spec)
 	}
 
 	// dedupe specs

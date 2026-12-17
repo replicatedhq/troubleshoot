@@ -94,13 +94,13 @@ func CollectSupportBundleFromSpec(
 		return nil, errors.New("did not receive collector progress chan")
 	}
 
-	var policy redact.Policy
+	var rules troubleshootv1beta2.RedactorSpec
 	if opts.Redact && additionalRedactors != nil {
-		var err error
-		policy, err = redact.NewPolicy(additionalRedactors.Spec)
-		if err != nil {
-			return nil, err
-		}
+		rules = additionalRedactors.Spec
+	}
+	policy, err := redact.NewPolicy(rules)
+	if err != nil {
+		return nil, err
 	}
 
 	tmpDir, err := os.MkdirTemp("", "supportbundle")
@@ -189,7 +189,6 @@ func CollectSupportBundleFromSpec(
 
 	// Select rules after merging so all paths to a file are known. Unlike a
 	// collector failure, a redaction failure must prevent archiving and upload.
-	policy.StartReport()
 	if opts.Redact {
 		if err := redactCollectorResults(ctx, bundlePath, result, policy, opts.Tokenize); err != nil {
 			return nil, errors.Wrap(err, "failed to redact collector results")
@@ -292,17 +291,15 @@ func CollectSupportBundleFromSpec(
 // collectors, analyzers and after collection steps. Input arguments are the URIs of the support bundle and redactor specs.
 // The support bundle is archived in the OS temp folder (os.TempDir()).
 func CollectSupportBundleFromURI(specURI string, redactorURIs []string, opts SupportBundleCreateOpts) (*SupportBundleResponse, error) {
-	supportBundle, additionalRedactors, err := loadBundleDocuments(specURI)
+	supportBundle, docs, err := loadBundleDocuments(specURI)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not bundle from URI")
 	}
-
-	redactors, err := GetRedactorSpecFromURIs(redactorURIs)
+	supportBundle, upstream := resolveBundleURI(supportBundle)
+	additionalRedactors, err := loadBundleRedactors(docs, redactorURIs, upstream)
 	if err != nil {
 		return nil, err
 	}
-	additionalRedactors.Spec.AppendRules(redactors)
-
 	return CollectSupportBundleFromSpec(&supportBundle.Spec, additionalRedactors, opts)
 }
 

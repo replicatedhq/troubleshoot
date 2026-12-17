@@ -114,7 +114,7 @@ func Test_AppName(t *testing.T) {
 }
 
 func Test_SplitYAML(t *testing.T) {
-	const literal = "{\"kind\":\"Redactor\",\"spec\":{\"redactors\":[{\"removals\":{\"values\":[\"one\u2028two\"]}}]}}"
+	const literal = "{\"kind\":\"Redactor\",\"spec\":{\"redactors\":[{\"removals\":{\"values\":[\"one\u2028--- two\"]}}]}}"
 	tests := []struct {
 		name string
 		doc  string
@@ -127,8 +127,8 @@ func Test_SplitYAML(t *testing.T) {
 		},
 		{
 			name: "preserve document text around CR-only and inline separators",
-			doc:  literal + "\r--- {kind: Redactor}\r---\rkind: SupportBundle",
-			want: []string{literal, "--- {kind: Redactor}", "kind: SupportBundle"},
+			doc:  "kind: ConfigMap\r--- {kind: Redactor}\r---\rkind: SupportBundle",
+			want: []string{"kind: ConfigMap", "--- {kind: Redactor}", "kind: SupportBundle"},
 		},
 		{
 			name: "single document",

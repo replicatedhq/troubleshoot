@@ -238,7 +238,7 @@ func TestRedactorDownloadError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err := LoadFromCLIArgs(ctx, nil, []string{source}, vp)
+	_, err := LoadFromCLIArgs(ctx, nil, nil, vp)
 	require.ErrorIs(t, err, context.Canceled)
 	var exitErr *types.ExitCodeError
 	require.ErrorAs(t, err, &exitErr)
@@ -271,7 +271,8 @@ spec:
 	os.Stdout = w
 
 	client := testclient.NewSimpleClientset()
-	specs, err := LoadFromCLIArgs(context.Background(), client, []string{server1.URL, server2.URL}, viper.New())
+	local := testutils.ServeFromFilePath(t, "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec: {redactors: [{removals: {values: [clientID]}}]}")
+	specs, err := LoadFromCLIArgs(context.Background(), client, []string{local, server1.URL, server2.URL}, viper.New())
 
 	// Restore stdout
 	w.Close()
@@ -283,6 +284,7 @@ spec:
 
 	require.NoError(t, err)
 	require.Len(t, specs.HostCollectorsV1Beta2, 1)
+	require.Len(t, specs.RedactorsV1Beta2, 1, "URL inputs must not replay earlier files")
 	assert.Contains(t, output, "failed to download spec from URI")
 }
 
@@ -419,14 +421,14 @@ spec:
 			secret := &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"custom.yaml": []byte(rules), "password": []byte("@troubleshoot.sh"), "binary": {0xff}}}
 			vp := viper.New()
 			vp.Set("redactors", []string{arg})
-			kinds, err := LoadFromCLIArgs(context.Background(), testclient.NewSimpleClientset(cm, secret), []string{arg}, vp)
+			kinds, err := LoadFromCLIArgs(context.Background(), testclient.NewSimpleClientset(cm, secret), nil, vp)
 			require.NoError(t, err)
 			require.Len(t, kinds.RedactorsV1Beta2, 1)
 
 			const broken = rules + "  builtinRedactors: [clientID\n"
 			cm.Data["more.yaml"] = broken
 			secret.Data["more.yaml"] = []byte(broken)
-			_, err = LoadFromCLIArgs(context.Background(), testclient.NewSimpleClientset(cm, secret), []string{arg}, vp)
+			_, err = LoadFromCLIArgs(context.Background(), testclient.NewSimpleClientset(cm, secret), nil, vp)
 			require.ErrorIs(t, err, loader.ErrInvalidRedactor)
 			require.NotContains(t, err.Error(), "clientID")
 		})

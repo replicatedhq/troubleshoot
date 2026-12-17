@@ -13,6 +13,7 @@ import (
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/httputil"
 	"github.com/replicatedhq/troubleshoot/pkg/loader"
+	"github.com/replicatedhq/troubleshoot/pkg/supportbundle"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,13 +45,7 @@ metadata:
   name: sb-2
 spec:
   collectors:
-    - clusterInfo: {}
----
-apiVersion: troubleshoot.sh/v1beta2
-kind: Redactor
-spec:
-  builtinRedactors: {excludeFiles: ["**"]}
-  redactors: [{removals: {values: [clientID]}}]`))
+    - clusterInfo: {}`))
 	}))
 	defer srv.Close()
 
@@ -68,9 +63,6 @@ spec:
 
 	require.Len(t, kinds.SupportBundlesV1Beta2, 1)
 	assert.NotNil(t, kinds.SupportBundlesV1Beta2[0].Spec.Collectors[0].ClusterInfo)
-	require.Len(t, kinds.RedactorsV1Beta2, 1)
-	require.Nil(t, kinds.RedactorsV1Beta2[0].Spec.BuiltinRedactors)
-	require.Len(t, kinds.RedactorsV1Beta2[0].Spec.Redactors, 1)
 }
 
 func Test_loadMultipleSupportBundleSpecsWithNoURIs(t *testing.T) {
@@ -525,45 +517,63 @@ func TestParseMetadataFlag(t *testing.T) {
 	}
 }
 
-func TestLoadSpecsMergesBuiltinExclusions(t *testing.T) {
+func TestDryRunPreservesExclusionOnlySpecs(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)
-	bundle := testutils.ServeFromFilePath(t, `
+	const header = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  builtinRedactors: {excludeFiles: "
+	bundle := testutils.ServeFromFilePath(t, "apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle\n---\n"+header+"['exports/*.log']}")
+	extra := testutils.ServeFromFilePath(t, header+"['other.log']}")
+	client := testclient.NewSimpleClientset()
+	viper.Set("redactors", []string{extra})
+	sb, rules, err := loadSpecs(t.Context(), []string{bundle}, client)
+	require.NoError(t, err)
+	out, err := dryRunYAML(sb, rules)
+	require.NoError(t, err)
+	viper.Reset()
+	_, got, err := loadSpecs(t.Context(), []string{testutils.ServeFromFilePath(t, out)}, client)
+	require.NoError(t, err)
+	require.NotNil(t, got.Spec.BuiltinRedactors)
+	require.Equal(t, []string{"exports/*.log", "other.log"}, got.Spec.BuiltinRedactors.ExcludeFiles)
+}
+
+func TestLoadLegacyRedactorWithUnrelatedResources(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	const manifest = `apiVersion: troubleshoot.replicated.com/v1beta2
+kind: Redactor
+spec:
+  extra: ignored
+  redactors: [{removals: {values: [customer]}}]
+---
 apiVersion: troubleshoot.sh/v1beta2
 kind: SupportBundle
 spec:
-  collectors:
-    - clusterInfo: {}
+  hostCollectors: [{hostOS: {}}]
 ---
-apiVersion: troubleshoot.sh/v1beta2
-kind: Redactor
+apiVersion: v1
+kind: ConfigMap
+data:
+  preflight.yaml: "['network', 'storage']"
+---
+apiVersion: troubleshoot.sh/v1beta3
+kind: Preflight
 spec:
-  builtinRedactors:
-    excludeFiles: ["exports/*.log"]
-`)
-	rules := testutils.ServeFromFilePath(t, `
-apiVersion: troubleshoot.sh/v1beta2
-kind: Redactor
-spec:
-  builtinRedactors:
-    excludeFiles: ["other.log"]
---- {apiVersion: troubleshoot.sh/v1beta2, kind: Redactor, spec: {redactors: [{removals: {values: [clientID]}}]}}
-`)
-	viper.Set("redactors", []string{rules})
-	_, got, err := loadSpecs(context.Background(), []string{bundle}, testclient.NewSimpleClientset())
+  collectors:
+    - postgres:
+        uri:
+          valueFrom:
+            secretKeyRef: {name: db, key: uri}
+`
+	path := testutils.ServeFromFilePath(t, manifest)
+	_, r, err := loadSpecs(t.Context(), []string{path}, testclient.NewSimpleClientset())
 	require.NoError(t, err)
-	require.NotNil(t, got.Spec.BuiltinRedactors)
-	require.ElementsMatch(t, []string{"exports/*.log", "other.log"}, got.Spec.BuiltinRedactors.ExcludeFiles)
-	require.Len(t, got.Spec.Redactors, 1)
-
-	// A merged spec printed by --dry-run must be accepted as CLI input.
-	merged := loader.TroubleshootKinds{RedactorsV1Beta2: []troubleshootv1beta2.Redactor{*got}}
-	out, err := merged.ToYaml()
+	require.Len(t, r.Spec.Redactors, 1)
+	require.Equal(t, []string{"customer"}, r.Spec.Redactors[0].Removals.Values)
+	_, err = supportbundle.GetSupportBundleFromURI(path)
 	require.NoError(t, err)
-	parsed, err := loader.LoadSpecs(context.Background(), loader.LoadOptions{RawSpec: out})
+	sdk, err := supportbundle.GetRedactorFromURI(path)
 	require.NoError(t, err)
-	require.Len(t, parsed.RedactorsV1Beta2, 1)
-	require.Equal(t, got.Spec, parsed.RedactorsV1Beta2[0].Spec)
+	require.Equal(t, r.Spec, sdk.Spec)
 }
 
 func TestLoadSpecsRejectsInvalidRedactors(t *testing.T) {
@@ -579,6 +589,7 @@ func TestLoadSpecsRejectsInvalidRedactors(t *testing.T) {
 		{"scalar exclusion", bundle, header + "  builtinRedactors: {excludeFiles: '*.log'}\n  redactors: [{removals: {values: [sensitive]}}]"},
 		{"malformed custom rule", bundle, invalid},
 		{"malformed YAML", bundle, exclusion + "---\n" + header + "  redactors: [sensitive"},
+		{"truncated custom rule", bundle, exclusion + "---\nspec:\n  redactors: [sensitive"},
 		{"missing kind", bundle, exclusion + "---\napiVersion: troubleshoot.sh/v1beta2\nspec: {redactors: []}"},
 		{"empty source", bundle, "\n"},
 		{"embedded", bundle + "---\n" + invalid, ""},
