@@ -1,27 +1,43 @@
 package v1beta2
 
 import (
-	"encoding/json"
+	"fmt"
 
 	"github.com/replicatedhq/troubleshoot/internal/clusterresources"
+	"sigs.k8s.io/yaml"
 )
 
-// Default scope while decoding so existing Go callers and explicit false values
-// still use the public bool. Keep false on the wire when specs are re-encoded.
-func (r *ClusterResource) UnmarshalJSON(data []byte) error {
-	type plain ClusterResource
-	var wire struct {
-		plain
-		ClusterScoped *bool `json:"clusterScoped"`
+// DefaultClusterResourceScopes applies the defaults for a decoded spec before
+// any analyzers are filtered or reordered. Keep the standard JSON decoder in
+// charge of field validation and YAML scalar conversions. Only reread the scope
+// fields when the public bool cannot distinguish an omitted value from false.
+func DefaultClusterResourceScopes(doc []byte, analyzers []*Analyze) error {
+	var raw struct {
+		Spec struct {
+			Analyzers []struct {
+				ClusterResource struct {
+					ClusterScoped *bool `json:"clusterScoped"`
+				} `json:"clusterResource"`
+			} `json:"analyzers"`
+		} `json:"spec"`
 	}
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	*r = ClusterResource(wire.plain)
-	if wire.ClusterScoped == nil {
-		r.ClusterScoped = clusterresources.IsClusterScoped(r.Kind)
-	} else {
-		r.ClusterScoped = *wire.ClusterScoped
+	for i, a := range analyzers {
+		if a == nil || a.ClusterResource == nil {
+			continue
+		}
+		r := a.ClusterResource
+		if r.ClusterScoped || !clusterresources.IsClusterScoped(r.Kind) {
+			continue
+		}
+		if raw.Spec.Analyzers == nil {
+			if err := yaml.Unmarshal(doc, &raw); err != nil {
+				return fmt.Errorf("read clusterResource scopes: %w", err)
+			}
+			if len(raw.Spec.Analyzers) != len(analyzers) {
+				return fmt.Errorf("expected %d analyzers in source document, found %d", len(analyzers), len(raw.Spec.Analyzers))
+			}
+		}
+		r.ClusterScoped = raw.Spec.Analyzers[i].ClusterResource.ClusterScoped == nil
 	}
 	return nil
 }
@@ -29,18 +45,17 @@ func (r *ClusterResource) UnmarshalJSON(data []byte) error {
 // UnmarshalYAML also applies the default for callers using a YAML decoder directly.
 func (r *ClusterResource) UnmarshalYAML(unmarshal func(any) error) error {
 	type plain ClusterResource
-	var value plain
+	value := plain(*r)
 	if err := unmarshal(&value); err != nil {
 		return err
 	}
+	if !value.ClusterScoped && clusterresources.IsClusterScoped(value.Kind) {
+		var fields map[string]any
+		if err := unmarshal(&fields); err != nil {
+			return err
+		}
+		value.ClusterScoped = fields["clusterScoped"] == nil
+	}
 	*r = ClusterResource(value)
-	if r.ClusterScoped || !clusterresources.IsClusterScoped(r.Kind) {
-		return nil
-	}
-	var fields map[string]any
-	if err := unmarshal(&fields); err != nil {
-		return err
-	}
-	r.ClusterScoped = fields["clusterScoped"] == nil
 	return nil
 }

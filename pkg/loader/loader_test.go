@@ -673,3 +673,21 @@ spec:
 	require.Len(t, reloaded.SupportBundlesV1Beta2, 1)
 	check(reloaded.SupportBundlesV1Beta2[0].Spec.Analyzers)
 }
+
+func TestClusterResourceScopeBeforeFiltering(t *testing.T) {
+	const spec = `apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+spec:
+  analyzers:
+    - null
+    - clusterResource: {kind: Node, clusterScoped: false}
+    - clusterResource: {kind: Node}
+`
+	kinds, err := LoadSpecs(t.Context(), LoadOptions{RawSpec: spec, Strict: true, PreflightsOnly: true})
+	require.NoError(t, err)
+	require.Len(t, kinds.PreflightDocuments, 1)
+	analyzers := kinds.PreflightDocuments[0].V1Beta2.Spec.Analyzers
+	require.Len(t, analyzers, 2)
+	require.False(t, analyzers[0].ClusterResource.ClusterScoped)
+	require.True(t, analyzers[1].ClusterResource.ClusterScoped)
+}

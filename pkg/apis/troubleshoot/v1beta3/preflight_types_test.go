@@ -22,9 +22,14 @@ spec:
         uri: {valueFrom: {secretKeyRef: {name: database, key: uri}}}
   remoteCollectors:
     - time: {}
+  analyzers:
+    - clusterResource: {kind: Node}
+    - clusterResource: {kind: Node, clusterScoped: false}
 `
 	var spec Preflight
 	require.NoError(t, yamlv2.Unmarshal([]byte(input), &spec))
+	require.True(t, spec.Spec.Analyzers[0].ClusterResource.ClusterScoped)
+	require.False(t, spec.Spec.Analyzers[1].ClusterResource.ClusterScoped)
 	out, err := yamlv2.Marshal(spec)
 	require.NoError(t, err)
 	require.Contains(t, string(out), "apiVersion: troubleshoot.sh/v1beta3")
@@ -36,4 +41,19 @@ spec:
 	var decoded Preflight
 	require.NoError(t, yamlv2.Unmarshal(out, &decoded))
 	require.Equal(t, spec, decoded)
+}
+
+func TestPreflightListClusterResourceScope(t *testing.T) {
+	var list PreflightList
+	require.NoError(t, yamlv2.Unmarshal([]byte(`items:
+  - spec:
+      analyzers:
+        - clusterResource: {kind: Node, clusterScoped: false}
+  - spec:
+      analyzers:
+        - clusterResource: {kind: Node}
+`), &list))
+	require.Len(t, list.Items, 2)
+	require.False(t, list.Items[0].Spec.Analyzers[0].ClusterResource.ClusterScoped)
+	require.True(t, list.Items[1].Spec.Analyzers[0].ClusterResource.ClusterScoped)
 }

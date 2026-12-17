@@ -10,6 +10,7 @@ import (
 
 	"github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta3"
 	"github.com/replicatedhq/troubleshoot/pkg/constants"
+	"github.com/replicatedhq/troubleshoot/pkg/docrewrite"
 	"github.com/replicatedhq/troubleshoot/pkg/types"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -90,7 +91,7 @@ func (k *TroubleshootKinds) load(raw string, allowWrappers, strict bool, source 
 }
 
 func (k *TroubleshootKinds) loadDocument(data []byte, allowWrappers, strict bool, source string) error {
-	obj, _, err := decoder.Decode(data, nil, nil)
+	obj, _, err := docrewrite.Decode(decoder, data)
 	switch {
 	case runtime.IsNotRegisteredError(err), runtime.IsMissingKind(err), runtime.IsMissingVersion(err):
 		return nil

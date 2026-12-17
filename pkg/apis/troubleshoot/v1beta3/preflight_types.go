@@ -2,7 +2,9 @@ package v1beta3
 
 import (
 	"encoding/json"
+	"fmt"
 
+	"github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	yamlv2 "gopkg.in/yaml.v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
@@ -85,5 +87,28 @@ func unmarshalPreflightYAML(unmarshal func(any) error, value any) error {
 	if err != nil {
 		return err
 	}
-	return yaml.Unmarshal(data, value)
+	if err := yaml.Unmarshal(data, value); err != nil {
+		return err
+	}
+	// The JSON bridge bypasses ClusterResource.UnmarshalYAML.
+	switch p := value.(type) {
+	case *Preflight:
+		return v1beta2.DefaultClusterResourceScopes(data, p.Spec.Analyzers)
+	case *PreflightList:
+		var raw struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := yaml.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		if len(raw.Items) != len(p.Items) {
+			return fmt.Errorf("expected %d preflights in source document, found %d", len(p.Items), len(raw.Items))
+		}
+		for i, item := range raw.Items {
+			if err := v1beta2.DefaultClusterResourceScopes(item, p.Items[i].Spec.Analyzers); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

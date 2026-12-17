@@ -425,14 +425,13 @@ func bundleAliasTarget(name, target string) (string, error) {
 
 func parseAnalyzers(spec string) ([]*troubleshootv1beta2.Analyze, []*troubleshootv1beta2.HostAnalyze, error) {
 	troubleshootscheme.AddToScheme(scheme.Scheme)
-	decode := scheme.Codecs.UniversalDeserializer().Decode
 
 	convertedSpec, err := docrewrite.ConvertToV1Beta2([]byte(spec))
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "failed to convert to v1beta2")
 	}
 
-	obj, gvk, err := decode(convertedSpec, nil, nil)
+	obj, gvk, err := docrewrite.Decode(scheme.Codecs.UniversalDeserializer(), convertedSpec)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "failed to decode analyzers")
 	}

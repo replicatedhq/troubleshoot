@@ -54,6 +54,24 @@ func TestLoadSpecsReportsInvalidPreflight(t *testing.T) {
 	require.Equal(t, constants.EXIT_CODE_SPEC_ISSUES, exitErr.ExitStatus())
 }
 
+func TestClusterResourceScope(t *testing.T) {
+	const spec = `apiVersion: troubleshoot.sh/v1beta3
+kind: Preflight
+spec:
+  analyzers:
+    - clusterVersion: {}
+    - clusterResource: {kind: Node, clusterScoped: false}
+    - clusterResource: {kind: ClusterRole}
+`
+	kinds, err := LoadSpecsWithOptions(LoadOptions{Strict: true}, spec)
+	require.NoError(t, err)
+	require.Len(t, kinds.Preflights, 1)
+	analyzers := kinds.Preflights[0].Spec.Analyzers
+	require.Len(t, analyzers, 3)
+	require.False(t, analyzers[1].ClusterResource.ClusterScoped)
+	require.True(t, analyzers[2].ClusterResource.ClusterScoped)
+}
+
 func TestLoadSpecsContinuesAfterDocumentErrors(t *testing.T) {
 	const input = `apiVersion: v1
 kind: Service
