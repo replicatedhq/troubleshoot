@@ -55,10 +55,10 @@ func (a *AnalyzeClusterResource) Analyze(getFile getCollectedFileContents, findF
 	return []*AnalyzeResult{result}, nil
 }
 
-// Regex checks with only warning or failure conditions can legitimately
-// produce no severity on healthy data. Preserve required pass conditions.
+// A check with only warning or failure conditions can have no severity on
+// healthy data. An explicit pass condition still requires a matching outcome.
 func (a *AnalyzeClusterResource) requiresMatch() bool {
-	return a.analyzer.ExpectedValue != "" || slices.ContainsFunc(a.analyzer.Outcomes, func(o *troubleshootv1beta2.Outcome) bool {
+	return slices.ContainsFunc(a.analyzer.Outcomes, func(o *troubleshootv1beta2.Outcome) bool {
 		return o != nil && o.Pass != nil
 	})
 }
@@ -263,7 +263,7 @@ func analyzeWhenField(actual interface{}, outcomes []*troubleshootv1beta2.Outcom
 		}
 	}
 
-	return clusterResourceFailure(checkName, "Invalid analyzer"), nil
+	return result, nil
 }
 
 func clusterResourceFailure(title, message string) *AnalyzeResult {
@@ -324,9 +324,21 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		return clusterResourceFailure(title, message)
 	}
 	if analyzer.RegexPattern != "" || analyzer.RegexGroups != "" {
-		// Don't let a regex match the YAML serialization of a missing value ("null").
 		if actual == nil {
-			return missingField(), nil
+			// Optional fields such as Deployment.spec.paused can be omitted.
+			// Warning-only checks see no match or captures, never the text "null".
+			if slices.ContainsFunc(outcomes, func(o *troubleshootv1beta2.Outcome) bool {
+				return o.Fail != nil || o.Pass != nil
+			}) {
+				return missingField(), nil
+			}
+			if _, err := regexp.Compile(cmp.Or(analyzer.RegexPattern, analyzer.RegexGroups)); err != nil {
+				return nil, errors.Wrap(err, "failed to compile regex")
+			}
+			if analyzer.RegexPattern != "" {
+				return analyzeResourceMatch(false, outcomes, title, clusterResourceIcon)
+			}
+			return analyzeRegexGroupOutcomes(map[string]string{}, outcomes, title)
 		}
 		actualYAML, err := yaml.Marshal(actual)
 		if err != nil {

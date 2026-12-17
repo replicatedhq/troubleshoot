@@ -826,8 +826,10 @@ func TestClusterResourceRegexOutcomes(t *testing.T) {
 	require.NotContains(t, results[0].Message, "get", "comparison errors must not disclose captured values")
 }
 
-func TestClusterResourceRegexWarningOnly(t *testing.T) {
+func TestClusterResourceWarningOnly(t *testing.T) {
 	for _, tc := range []struct{ name, field, when string }{
+		{"numeric", "", "< 2"},
+		{"expectedValue", "expectedValue: '0'", "true"},
 		{"regex", "regex: '^0'", "true"},
 		{"regexGroups", "regexGroups: '(?P<count>[0-9]+)'", "count < 2"},
 	} {
@@ -876,6 +878,47 @@ spec:
 			require.NoError(t, err)
 			require.Len(t, results, 1)
 			require.True(t, results[0].IsFail)
+		})
+	}
+}
+
+func TestClusterResourceOptionalRegexWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name, spec, pattern, groups, when string
+		warn                              bool
+	}{
+		{"omitted", `{}`, "^true", "", "true", false},
+		{"explicit false", `{"paused":false}`, "^true", "", "true", false},
+		{"explicit true", `{"paused":true}`, "^true", "", "true", true},
+		{"warn on nonmatch", `{}`, "^true", "", "false", true},
+		{"null", `{"paused":null}`, ".*", "", "true", false},
+		{"no null capture", `{}`, "", "(?P<state>.+)", "state == null", false},
+		{"no empty capture", `{}`, "", "(?P<state>.*)", `state == ""`, false},
+		{"group match", `{"paused":true}`, "", "(?P<state>true)", "state == true", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := &troubleshootv1beta2.ClusterResource{
+				Kind: "Deployment", Name: "app", YamlPath: "spec.paused",
+				RegexPattern: tc.pattern, RegexGroups: tc.groups,
+				Outcomes: []*troubleshootv1beta2.Outcome{
+					nil,
+					{Warn: &troubleshootv1beta2.SingleOutcome{When: tc.when, Message: "check rollout"}},
+				},
+			}
+			a := &AnalyzeClusterResource{analyzer: check}
+			results, err := a.Analyze(func(string) ([]byte, error) {
+				return []byte(`{"items":[{"metadata":{"name":"app"},"spec":` + tc.spec + `}]}`), nil
+			}, nil)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			require.False(t, results[0].IsFail)
+			require.False(t, results[0].IsPass)
+			require.Equal(t, tc.warn, results[0].IsWarn)
+			if tc.warn {
+				require.Equal(t, "check rollout", results[0].Message)
+			} else {
+				require.Empty(t, results[0].Message)
+			}
 		})
 	}
 }
