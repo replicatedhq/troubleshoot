@@ -555,6 +555,53 @@ func TestClusterResourceWarning(t *testing.T) {
 	require.Equal(t, "too few replicas", results[0].Message)
 }
 
+func TestClusterResourceBlankOutcomes(t *testing.T) {
+	for _, tc := range []struct{ name, field, when string }{
+		{"comparison", "", "> 1"},
+		{"value", "expectedValue: '2'", "true"},
+		{"regex", "regex: '^2'", "true"},
+		{"groups", "regexGroups: '(?P<priority>[0-9]+)'", "priority > 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			specs, _, err := parseAnalyzers(`apiVersion: troubleshoot.sh/v1beta2
+kind: Analyzer
+spec:
+  analyzers:
+    - clusterResource:
+        kind: PriorityClass
+        name: worker
+        yamlPath: value
+        ` + tc.field + `
+        outcomes:
+          -
+          - pass: {when: "` + tc.when + `", message: enough}
+`)
+			require.NoError(t, err)
+			require.Len(t, specs, 1)
+			results, err := Analyze(t.Context(), specs[0], func(path string) ([]byte, error) {
+				require.Equal(t, "cluster-resources/priorityclasses.json", path)
+				return []byte(`{"items":[{"metadata":{"name":"worker"},"value":2}]}`), nil
+			}, nil)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			require.True(t, results[0].IsPass)
+			require.Equal(t, "enough", results[0].Message)
+			require.Nil(t, specs[0].ClusterResource.Outcomes[0], "analysis must preserve the input list")
+		})
+	}
+}
+
+func TestClusterResourceOnlyBlankOutcomes(t *testing.T) {
+	a := &AnalyzeClusterResource{analyzer: &troubleshootv1beta2.ClusterResource{
+		Kind: "Node", ClusterScoped: true, Name: "worker", YamlPath: "metadata.name",
+		Outcomes: []*troubleshootv1beta2.Outcome{nil},
+	}}
+	_, err := a.Analyze(func(string) ([]byte, error) {
+		return []byte(`{"items":[{"metadata":{"name":"worker"}}]}`), nil
+	}, nil)
+	require.ErrorContains(t, err, "at least one non-empty outcome")
+}
+
 func TestClusterResourceQuantityOutcomes(t *testing.T) {
 	const data = `{"items":[{"metadata":{"name":"defaults"},"spec":{"limits":[{"default":{"cpu":"100m"}}]}}]}`
 	get := func(path string) ([]byte, error) {

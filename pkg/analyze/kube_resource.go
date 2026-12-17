@@ -6,6 +6,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -297,8 +298,18 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		return nil, errors.Wrap(err, "failed to marshal actual value")
 	}
 
+	// Conditional templates can leave blank list items. Preserve the caller's
+	// slice and skip these entries in every comparison mode.
+	outcomes := analyzer.Outcomes
+	if slices.Contains(outcomes, nil) {
+		outcomes = slices.DeleteFunc(slices.Clone(outcomes), func(o *troubleshootv1beta2.Outcome) bool { return o == nil })
+		if len(outcomes) == 0 {
+			return nil, errors.New("clusterResource requires at least one non-empty outcome")
+		}
+	}
+
 	if analyzer.ExpectedValue != "" {
-		result, err := analyzeValue(expected, actual, analyzer.Outcomes, a.Title())
+		result, err := analyzeValue(expected, actual, outcomes, a.Title())
 		if err != nil {
 			return nil, err
 		}
@@ -306,7 +317,7 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 			return result, nil
 		}
 	} else if analyzer.RegexPattern != "" {
-		result, err := analyzeRegexPattern(analyzer.RegexPattern, actualYAML, analyzer.Outcomes, a.Title())
+		result, err := analyzeRegexPattern(analyzer.RegexPattern, actualYAML, outcomes, a.Title())
 		if err != nil {
 			return nil, err
 		}
@@ -314,7 +325,7 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 			return result, nil
 		}
 	} else if analyzer.RegexGroups != "" {
-		result, err := analyzeRegexGroups(analyzer.RegexGroups, actualYAML, analyzer.Outcomes, a.Title())
+		result, err := analyzeRegexGroups(analyzer.RegexGroups, actualYAML, outcomes, a.Title())
 		if err != nil {
 			return nil, err
 		}
@@ -323,7 +334,7 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		}
 	} else {
 		// fall through to comparing from the when key
-		result, err := analyzeWhenField(actual, analyzer.Outcomes, a.Title())
+		result, err := analyzeWhenField(actual, outcomes, a.Title())
 		if err != nil {
 			return nil, err
 		}
