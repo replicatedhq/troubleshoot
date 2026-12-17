@@ -49,10 +49,18 @@ func (a *AnalyzeClusterResource) Analyze(getFile getCollectedFileContents, findF
 		// to the CLI and preflight, including their strict flag.
 		message := fmt.Sprintf("Cannot evaluate field %q on %s %q: %v", a.analyzer.YamlPath, a.analyzer.Kind, a.analyzer.Name, err)
 		result = clusterResourceFailure(a.Title(), message)
-	} else if result == nil || (!result.IsPass && !result.IsWarn && !result.IsFail) {
+	} else if result == nil || (!result.IsPass && !result.IsWarn && !result.IsFail && a.requiresMatch()) {
 		result = clusterResourceFailure(a.Title(), "Invalid analyzer")
 	}
 	return []*AnalyzeResult{result}, nil
+}
+
+// Regex checks with only warning or failure conditions can legitimately
+// produce no severity on healthy data. Preserve required pass conditions.
+func (a *AnalyzeClusterResource) requiresMatch() bool {
+	return a.analyzer.ExpectedValue != "" || slices.ContainsFunc(a.analyzer.Outcomes, func(o *troubleshootv1beta2.Outcome) bool {
+		return o != nil && o.Pass != nil
+	})
 }
 
 // FindResource looks up a Kubernetes resource by name in a support bundle.
@@ -311,7 +319,15 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		return analyzeResourceMatch(matched, outcomes, title, clusterResourceIcon+"?w=13&h=16")
 	}
 
+	missingField := func() *AnalyzeResult {
+		message := fmt.Sprintf("Field %q is missing or null on %s %q", analyzer.YamlPath, analyzer.Kind, analyzer.Name)
+		return clusterResourceFailure(title, message)
+	}
 	if analyzer.RegexPattern != "" || analyzer.RegexGroups != "" {
+		// Don't let a regex match the YAML serialization of a missing value ("null").
+		if actual == nil {
+			return missingField(), nil
+		}
 		actualYAML, err := yaml.Marshal(actual)
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to marshal actual value")
@@ -335,37 +351,35 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 	// A missing leaf and an explicit null both resolve to nil. Report a
 	// failed check only if an outcome actually tried to compare the value.
 	if err != nil && actual == nil {
-		message := fmt.Sprintf("Field %q is missing or null on %s %q", analyzer.YamlPath, analyzer.Kind, analyzer.Name)
-		return clusterResourceFailure(title, message), nil
+		return missingField(), nil
 	}
 	return result, err
 }
 
 func resourceValueMatches(raw string, actual any) (bool, error) {
-	// The spec loader already decoded literal strings. A schedule like
-	// "*/5 * * * *" would be treated as a YAML alias if decoded again.
-	value, isString := actual.(string)
-	if isString && raw == value {
-		return true, nil
-	}
-
-	// Preserve typed values and explicitly YAML-encoded strings. A literal
-	// string that isn't a YAML document is simply a mismatch here.
 	var expected any
-	if err := yaml.Unmarshal([]byte(raw), &expected); err != nil {
-		if isString {
-			return false, nil
+	err := yaml.Unmarshal([]byte(raw), &expected)
+	if value, ok := actual.(string); ok {
+		// Decode explicit YAML strings before comparing their contents.
+		// Fall back to the literal for schedules like "*/5 * * * *" and
+		// strings that YAML would coerce to another type, such as "001".
+		if decoded, ok := expected.(string); err == nil && ok {
+			return value == decoded, nil
 		}
+		return value == raw, nil
+	}
+	if err != nil {
 		return false, errors.Wrap(err, "failed to parse expected value as YAML")
 	}
 	return reflect.DeepEqual(actual, expected), nil
 }
 
 func analyzeResourceMatch(matched bool, outcomes []*troubleshootv1beta2.Outcome, title, iconURI string) (*AnalyzeResult, error) {
+	noMatch := AnalyzeResult{Title: title, IconKey: "kubernetes_text_analyze", IconURI: iconURI}
 	seenCondition := false
 	for _, outcome := range outcomes {
 		var rule *troubleshootv1beta2.SingleOutcome
-		result := AnalyzeResult{Title: title, IconKey: "kubernetes_text_analyze", IconURI: iconURI}
+		result := noMatch
 		switch {
 		case outcome.Fail != nil:
 			rule = outcome.Fail
@@ -400,5 +414,5 @@ func analyzeResourceMatch(matched bool, outcomes []*troubleshootv1beta2.Outcome,
 		return &result, nil
 	}
 
-	return clusterResourceFailure(title, "Invalid analyzer"), nil
+	return &noMatch, nil
 }

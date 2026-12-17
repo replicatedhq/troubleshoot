@@ -775,9 +775,14 @@ func TestClusterResourceExpectedValueTypes(t *testing.T) {
 		{"on", "on", true},
 		{"*/5 * * * *", "*/10 * * * *", false},
 		{`"true"`, "true", true},
+		{`"true"`, `"true"`, false},
+		{`'"true"'`, `"true"`, true},
 		{"'001'", "001", true},
+		{"'001'", "'001'", false},
 		{"!!str 001", "001", true},
+		{"!!str 001", "!!str 001", false},
 		{"|-\n  first\n  second", "first\nsecond", true},
+		{"|-\n  first\n  second", "|-\n  first\n  second", false},
 		{"3", 3, true},
 		{`"3"`, 3, false},
 		{"true", true, true},
@@ -819,6 +824,90 @@ func TestClusterResourceRegexOutcomes(t *testing.T) {
 	require.Len(t, results, 1)
 	require.True(t, results[0].IsFail)
 	require.NotContains(t, results[0].Message, "get", "comparison errors must not disclose captured values")
+}
+
+func TestClusterResourceRegexWarningOnly(t *testing.T) {
+	for _, tc := range []struct{ name, field, when string }{
+		{"regex", "regex: '^0'", "true"},
+		{"regexGroups", "regexGroups: '(?P<count>[0-9]+)'", "count < 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			specs, _, err := parseAnalyzers(`apiVersion: troubleshoot.sh/v1beta2
+kind: Analyzer
+spec:
+  analyzers:
+    - clusterResource:
+        checkName: Replica count
+        kind: Deployment
+        name: app
+        yamlPath: spec.replicas
+        strict: true
+        ` + tc.field + `
+        outcomes:
+          - warn: {when: "` + tc.when + `", message: too few replicas}
+`)
+			require.NoError(t, err)
+			require.Len(t, specs, 1)
+			for _, replicas := range []string{"3", "0"} {
+				results, err := Analyze(t.Context(), specs[0], func(string) ([]byte, error) {
+					return []byte(`{"items":[{"metadata":{"name":"app"},"spec":{"replicas":` + replicas + `}}]}`), nil
+				}, nil)
+				require.NoError(t, err)
+				require.Len(t, results, 1)
+				result := results[0]
+				require.True(t, result.Strict)
+				require.Equal(t, "Replica count", result.Title)
+				require.False(t, result.IsFail)
+				require.False(t, result.IsPass)
+				require.Equal(t, replicas == "0", result.IsWarn)
+				if result.IsWarn {
+					require.Equal(t, "too few replicas", result.Message)
+				} else {
+					require.Empty(t, result.Message)
+				}
+			}
+
+			// A nonmatching required pass condition must still fail.
+			rule := specs[0].ClusterResource.Outcomes[0]
+			rule.Pass, rule.Warn = rule.Warn, nil
+			results, err := Analyze(t.Context(), specs[0], func(string) ([]byte, error) {
+				return []byte(`{"items":[{"metadata":{"name":"app"},"spec":{"replicas":3}}]}`), nil
+			}, nil)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			require.True(t, results[0].IsFail)
+		})
+	}
+}
+
+func TestClusterResourceRegexMissingField(t *testing.T) {
+	for _, tc := range []struct{ name, pattern, groups, when string }{
+		{"regex", `\S+`, "", "true"},
+		{"regexGroups", "", `(?P<zone>\S+)`, "zone == null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := &troubleshootv1beta2.ClusterResource{
+				Kind: "CronJob", Name: "backup", YamlPath: "spec.timeZone",
+				RegexPattern: tc.pattern, RegexGroups: tc.groups,
+				Outcomes: []*troubleshootv1beta2.Outcome{
+					{Pass: &troubleshootv1beta2.SingleOutcome{When: tc.when, Message: "present"}},
+					{Fail: &troubleshootv1beta2.SingleOutcome{Message: "missing"}},
+				},
+			}
+			a := &AnalyzeClusterResource{analyzer: check}
+			for _, spec := range []string{`{}`, `{"timeZone":null}`} {
+				results, err := a.Analyze(func(string) ([]byte, error) {
+					return []byte(`{"items":[{"metadata":{"name":"backup"},"spec":` + spec + `}]}`), nil
+				}, nil)
+				require.NoError(t, err)
+				require.Len(t, results, 1)
+				require.True(t, results[0].IsFail)
+				require.False(t, results[0].IsPass)
+				require.Contains(t, results[0].Message, "spec.timeZone")
+				require.Contains(t, results[0].Message, "missing or null")
+			}
+		})
+	}
 }
 
 func TestClusterResourceNullComparison(t *testing.T) {
