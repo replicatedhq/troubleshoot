@@ -325,20 +325,25 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 	}
 	if analyzer.RegexPattern != "" || analyzer.RegexGroups != "" {
 		if actual == nil {
-			// Optional fields such as Deployment.spec.paused can be omitted.
-			// Warning-only checks see no match or captures, never the text "null".
-			if slices.ContainsFunc(outcomes, func(o *troubleshootv1beta2.Outcome) bool {
-				return o.Fail != nil || o.Pass != nil
-			}) {
-				return missingField(), nil
-			}
+			// Omitted fields such as Deployment.spec.paused have no match
+			// or captures. Let negative conditions and fallbacks run without
+			// matching the serialized text "null".
 			if _, err := regexp.Compile(cmp.Or(analyzer.RegexPattern, analyzer.RegexGroups)); err != nil {
 				return nil, errors.Wrap(err, "failed to compile regex")
 			}
+			var result *AnalyzeResult
 			if analyzer.RegexPattern != "" {
-				return analyzeResourceMatch(false, outcomes, title, clusterResourceIcon)
+				result, err = analyzeResourceMatch(false, outcomes, title, clusterResourceIcon)
+			} else {
+				result, err = analyzeRegexGroupOutcomes(map[string]string{}, outcomes, title)
 			}
-			return analyzeRegexGroupOutcomes(map[string]string{}, outcomes, title)
+			if err != nil {
+				return nil, err
+			}
+			if !result.IsPass && !result.IsWarn && a.requiresMatch() {
+				return missingField(), nil
+			}
+			return result, nil
 		}
 		actualYAML, err := yaml.Marshal(actual)
 		if err != nil {
