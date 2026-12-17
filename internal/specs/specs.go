@@ -296,8 +296,9 @@ func (status HTTPStatusError) Error() string {
 	return fmt.Sprintf("HTTP %d", status)
 }
 
-// RedactorDownloadError preserves the cause for callers. Use known failure
-// categories for display because raw errors can contain signed redirect URLs.
+// RedactorDownloadError preserves the cause for callers. The message shows
+// HTTP status, cancellation, or deadline expiry. Other failures display
+// "request failed" because raw errors can contain signed redirect URLs.
 func RedactorDownloadError(host string, err error) error {
 	code := constants.EXIT_CODE_CATCH_ALL
 	var exitErr *types.ExitCodeError

@@ -250,10 +250,9 @@ func TestOverlappingRedactorSources(t *testing.T) {
 	require.Len(t, kinds.SupportBundlesV1Beta2, 1)
 	merged, err := kinds.MergedRedactor()
 	require.NoError(t, err)
-	require.Len(t, merged.Spec.Redactors, 2)
-	require.Equal(t, "extra", merged.Spec.Redactors[0].Name)
-	require.Equal(t, "embedded", merged.Spec.Redactors[1].Name)
-	require.Equal(t, []string{"logs/*.log"}, merged.Spec.BuiltinRedactors.ExcludeFiles)
+	require.NotNil(t, merged)
+	require.Equal(t, []*troubleshootv1beta2.Redact{{Name: "extra"}, {Name: "embedded"}}, merged.Spec.Redactors)
+	require.Equal(t, &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: []string{"logs/*.log"}}, merged.Spec.BuiltinRedactors)
 
 	for _, doc := range []string{bundle, ""} {
 		path := testutils.ServeFromFilePath(t, doc)
