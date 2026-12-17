@@ -213,21 +213,18 @@ func analyzeRegexGroups(pattern string, collected []byte, outcomes []*troublesho
 	}
 
 	match := re.FindStringSubmatch(string(collected))
+
+	result := &AnalyzeResult{
+		Title:   checkName,
+		IconKey: "kubernetes_text_analyze",
+		IconURI: "https://troubleshoot.sh/images/analyzer-icons/text-analyze.svg?w=13&h=16",
+	}
+
 	foundMatches := map[string]string{}
 	for i, name := range re.SubexpNames() {
 		if i != 0 && name != "" && len(match) > i {
 			foundMatches[name] = match[i]
 		}
-	}
-
-	return analyzeRegexGroupOutcomes(foundMatches, outcomes, checkName)
-}
-
-func analyzeRegexGroupOutcomes(foundMatches map[string]string, outcomes []*troubleshootv1beta2.Outcome, checkName string) (*AnalyzeResult, error) {
-	result := &AnalyzeResult{
-		Title:   checkName,
-		IconKey: "kubernetes_text_analyze",
-		IconURI: "https://troubleshoot.sh/images/analyzer-icons/text-analyze.svg?w=13&h=16",
 	}
 
 	// allow fallthrough

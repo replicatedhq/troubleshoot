@@ -926,6 +926,8 @@ func TestClusterResourceOptionalRegexWarning(t *testing.T) {
 func TestClusterResourceRegexMissingField(t *testing.T) {
 	for _, tc := range []struct{ name, pattern, groups, when string }{
 		{"regex", `\S+`, "", "true"},
+		{"wildcard with unrelated literal", "^(nonnull|.+)$", "", "true"},
+		{"capture name is not a literal", "", "(?P<null>.+)", "null == null"},
 		{"regexGroups", "", `(?P<zone>\S+)`, "zone == null"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -934,7 +936,6 @@ func TestClusterResourceRegexMissingField(t *testing.T) {
 				RegexPattern: tc.pattern, RegexGroups: tc.groups,
 				Outcomes: []*troubleshootv1beta2.Outcome{
 					{Pass: &troubleshootv1beta2.SingleOutcome{When: tc.when, Message: "present"}},
-					{Fail: &troubleshootv1beta2.SingleOutcome{Message: "missing"}},
 				},
 			}
 			a := &AnalyzeClusterResource{analyzer: check}
@@ -948,6 +949,48 @@ func TestClusterResourceRegexMissingField(t *testing.T) {
 				require.False(t, results[0].IsPass)
 				require.Contains(t, results[0].Message, "spec.timeZone")
 				require.Contains(t, results[0].Message, "missing or null")
+			}
+		})
+	}
+}
+
+func TestClusterResourceMissingFieldOutcomes(t *testing.T) {
+	const uri = "https://example.com/rollout"
+	for _, tc := range []struct{ name, pattern, groups, failWhen, passWhen string }{
+		{"literal", "^null", "", "true", "false"},
+		{"alternative", "^(null|false)", "", "true", "false"},
+		{"anchored", "^null$", "", "true", "false"},
+		{"explicit capture", "", "^(?P<state>null|false)", "state == null", ""},
+		{"negative condition", "^true", "", "false", "true"},
+		{"presence fallback", `\S+`, "", "", "true"},
+		{"group fallback", "", "(?P<state>true)", "", "state == true"},
+		{"group presence fallback", "", `(?P<state>\S+)`, "", "state == null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fail := &troubleshootv1beta2.Outcome{Fail: &troubleshootv1beta2.SingleOutcome{
+				When: tc.failWhen, Message: "configure the rollout", URI: uri,
+			}}
+			pass := &troubleshootv1beta2.Outcome{Pass: &troubleshootv1beta2.SingleOutcome{
+				When: tc.passWhen, Message: "ok",
+			}}
+			outcomes := []*troubleshootv1beta2.Outcome{fail, pass}
+			if tc.failWhen == "" {
+				outcomes = []*troubleshootv1beta2.Outcome{pass, fail}
+			}
+			a := &AnalyzeClusterResource{analyzer: &troubleshootv1beta2.ClusterResource{
+				Kind: "Deployment", Name: "app", YamlPath: "spec.paused",
+				RegexPattern: tc.pattern, RegexGroups: tc.groups, Outcomes: outcomes,
+			}}
+			for _, spec := range []string{`{}`, `{"paused":null}`} {
+				results, err := a.Analyze(func(string) ([]byte, error) {
+					return []byte(`{"items":[{"metadata":{"name":"app"},"spec":` + spec + `}]}`), nil
+				}, nil)
+				require.NoError(t, err)
+				require.Len(t, results, 1)
+				require.True(t, results[0].IsFail)
+				require.False(t, results[0].IsPass)
+				require.Equal(t, fail.Fail.Message, results[0].Message)
+				require.Equal(t, uri, results[0].URI)
 			}
 		})
 	}

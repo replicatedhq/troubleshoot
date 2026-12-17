@@ -6,6 +6,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,7 +50,7 @@ func (a *AnalyzeClusterResource) Analyze(getFile getCollectedFileContents, findF
 		// to the CLI and preflight, including their strict flag.
 		message := fmt.Sprintf("Cannot evaluate field %q on %s %q: %v", a.analyzer.YamlPath, a.analyzer.Kind, a.analyzer.Name, err)
 		result = clusterResourceFailure(a.Title(), message)
-	} else if result == nil || (!result.IsPass && !result.IsWarn && !result.IsFail && a.requiresMatch()) {
+	} else if a.missingRequiredOutcome(result) {
 		result = clusterResourceFailure(a.Title(), "Invalid analyzer")
 	}
 	return []*AnalyzeResult{result}, nil
@@ -57,7 +58,13 @@ func (a *AnalyzeClusterResource) Analyze(getFile getCollectedFileContents, findF
 
 // A check with only warning or failure conditions can have no severity on
 // healthy data. An explicit pass condition still requires a matching outcome.
-func (a *AnalyzeClusterResource) requiresMatch() bool {
+func (a *AnalyzeClusterResource) missingRequiredOutcome(result *AnalyzeResult) bool {
+	if result == nil {
+		return true
+	}
+	if result.IsPass || result.IsWarn || result.IsFail {
+		return false
+	}
 	return slices.ContainsFunc(a.analyzer.Outcomes, func(o *troubleshootv1beta2.Outcome) bool {
 		return o != nil && o.Pass != nil
 	})
@@ -324,42 +331,39 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		return clusterResourceFailure(title, message)
 	}
 	if analyzer.RegexPattern != "" || analyzer.RegexGroups != "" {
+		pattern := cmp.Or(analyzer.RegexPattern, analyzer.RegexGroups)
+		var actualYAML []byte
 		if actual == nil {
-			// Omitted fields such as Deployment.spec.paused have no match
-			// or captures. Let negative conditions and fallbacks run without
-			// matching the serialized text "null".
-			if _, err := regexp.Compile(cmp.Or(analyzer.RegexPattern, analyzer.RegexGroups)); err != nil {
+			pattern, err = resourceNullPattern(pattern)
+			if err != nil {
 				return nil, errors.Wrap(err, "failed to compile regex")
 			}
-			var result *AnalyzeResult
-			if analyzer.RegexPattern != "" {
-				result, err = analyzeResourceMatch(false, outcomes, title, clusterResourceIcon)
-			} else {
-				result, err = analyzeRegexGroupOutcomes(map[string]string{}, outcomes, title)
+			actualYAML = []byte("null")
+		} else {
+			actualYAML, err = yaml.Marshal(actual)
+			if err != nil {
+				return nil, errors.Wrap(err, "failed to marshal actual value")
 			}
+		}
+		var result *AnalyzeResult
+		if analyzer.RegexPattern != "" {
+			matched, err := regexp.Match(pattern, actualYAML)
+			if err != nil {
+				return nil, errors.Wrap(err, "failed to compile regex")
+			}
+			result, err = analyzeResourceMatch(matched, outcomes, title, clusterResourceIcon)
 			if err != nil {
 				return nil, err
 			}
-			if !result.IsPass && !result.IsWarn && a.requiresMatch() {
-				return missingField(), nil
-			}
-			return result, nil
-		}
-		actualYAML, err := yaml.Marshal(actual)
-		if err != nil {
-			return nil, errors.Wrap(err, "failed to marshal actual value")
-		}
-		if analyzer.RegexPattern != "" {
-			matched, err := regexp.Match(analyzer.RegexPattern, actualYAML)
+		} else {
+			result, err = analyzeRegexGroups(pattern, actualYAML, outcomes, title)
 			if err != nil {
-				return nil, errors.Wrap(err, "failed to compile regex")
+				// Regex group errors can include the captured resource value.
+				return clusterResourceFailure(title, "Invalid regexGroups expression or outcome"), nil
 			}
-			return analyzeResourceMatch(matched, outcomes, title, clusterResourceIcon)
 		}
-		result, err := analyzeRegexGroups(analyzer.RegexGroups, actualYAML, outcomes, title)
-		if err != nil {
-			// Regex group errors can include the captured resource value.
-			return clusterResourceFailure(title, "Invalid regexGroups expression or outcome"), nil
+		if actual == nil && a.missingRequiredOutcome(result) {
+			return missingField(), nil
 		}
 		return result, nil
 	}
@@ -371,6 +375,29 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		return missingField(), nil
 	}
 	return result, err
+}
+
+// Missing fields can match an explicit null alternative, such as ^(null|false).
+// Restrict matches to the entire literal so presence checks like \S+ or .*
+// cannot match the YAML representation of a missing field.
+func resourceNullPattern(pattern string) (string, error) {
+	expr, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return "", err
+	}
+	var literalsOnly func(*syntax.Regexp)
+	literalsOnly = func(r *syntax.Regexp) {
+		switch r.Op {
+		case syntax.OpAnyChar, syntax.OpAnyCharNotNL, syntax.OpCharClass:
+			*r = syntax.Regexp{Op: syntax.OpNoMatch}
+		default:
+			for _, sub := range r.Sub {
+				literalsOnly(sub)
+			}
+		}
+	}
+	literalsOnly(expr)
+	return `\A(?:` + expr.String() + `)\z`, nil
 }
 
 func resourceValueMatches(raw string, actual any) (bool, error) {
