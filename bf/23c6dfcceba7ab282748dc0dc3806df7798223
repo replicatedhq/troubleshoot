@@ -1,0 +1,23 @@
+pkg/apis/troubleshoot/v1beta2/cluster_resource.go
+  s_987ff472e3374f::t_e0bfeebc2157b9 13-15,32-33,57,70-71,77-79
+pkg/apis/troubleshoot/v1beta2/cluster_resource_test.go
+  s_987ff472e3374f::t_5bca1249dd9df7 23-30
+pkg/apis/troubleshoot/v1beta3/preflight_types_test.go
+  s_987ff472e3374f::t_5bca1249dd9df7 88-108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bf23c6dfcceba7ab282748dc0dc3806df7798223",
+  "prompts": {},
+  "sessions": {
+    "s_987ff472e3374f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a285d1-2d08-7243-8876-d72f1d68ce0b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
