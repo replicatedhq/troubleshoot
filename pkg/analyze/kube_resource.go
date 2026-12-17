@@ -23,6 +23,8 @@ import (
 // Filemap maps each lowercased kind to its file or directory under cluster-resources.
 var Filemap = clusterresources.Paths
 
+const clusterResourceIcon = "https://troubleshoot.sh/images/analyzer-icons/text-analyze.svg"
+
 type AnalyzeClusterResource struct {
 	analyzer *troubleshootv1beta2.ClusterResource
 }
@@ -43,7 +45,12 @@ func (a *AnalyzeClusterResource) IsExcluded() (bool, error) {
 func (a *AnalyzeClusterResource) Analyze(getFile getCollectedFileContents, findFiles getChildCollectedFileContents) ([]*AnalyzeResult, error) {
 	result, err := a.analyzeResource(a.analyzer, getFile)
 	if err != nil {
-		return nil, err
+		// AnalyzeLocal skips analyzer errors. Keep unevaluable checks visible
+		// to the CLI and preflight, including their strict flag.
+		message := fmt.Sprintf("Cannot evaluate field %q on %s %q: %v", a.analyzer.YamlPath, a.analyzer.Kind, a.analyzer.Name, err)
+		result = clusterResourceFailure(a.Title(), message)
+	} else if result == nil || (!result.IsPass && !result.IsWarn && !result.IsFail) {
+		result = clusterResourceFailure(a.Title(), "Invalid analyzer")
 	}
 	return []*AnalyzeResult{result}, nil
 }
@@ -139,6 +146,9 @@ func compareWhentoResource(when string, actual any) (bool, error) {
 		}
 		order = cmp.Compare(value, expected)
 	case string:
+		if strings.HasSuffix(value, "%") {
+			return false, errors.New("cannot compare a percentage to a count or quantity")
+		}
 		quantity, err := resource.ParseQuantity(value)
 		if err != nil {
 			return false, fmt.Errorf("invalid resource quantity: %w", err)
@@ -176,7 +186,7 @@ func analyzeWhenField(actual interface{}, outcomes []*troubleshootv1beta2.Outcom
 	result := &AnalyzeResult{
 		Title:   checkName,
 		IconKey: "kubernetes_text_analyze",
-		IconURI: "https://troubleshoot.sh/images/analyzer-icons/text-analyze.svg?w=13&h=16",
+		IconURI: clusterResourceIcon + "?w=13&h=16",
 	}
 
 	for _, outcome := range outcomes {
@@ -252,7 +262,7 @@ func clusterResourceFailure(title, message string) *AnalyzeResult {
 	return &AnalyzeResult{
 		Title:   title,
 		IconKey: "kubernetes_text_analyze",
-		IconURI: "https://troubleshoot.sh/images/analyzer-icons/text-analyze.svg",
+		IconURI: clusterResourceIcon,
 		IsFail:  true,
 		Message: message,
 	}
@@ -292,120 +302,103 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		return clusterResourceFailure(a.Title(), "clusterResource requires at least one non-empty outcome"), nil
 	}
 
-	var expected interface{}
-	err = yaml.Unmarshal([]byte(analyzer.ExpectedValue), &expected)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to parse expected value as yaml doc")
-	}
-
-	actualYAML, err := yaml.Marshal(actual)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to marshal actual value")
-	}
-
+	title := a.Title()
 	if analyzer.ExpectedValue != "" {
-		result, err := analyzeValue(expected, actual, outcomes, a.Title())
+		matched, err := resourceValueMatches(analyzer.ExpectedValue, actual)
 		if err != nil {
 			return nil, err
 		}
-		if result != nil {
-			return result, nil
-		}
-	} else if analyzer.RegexPattern != "" {
-		result, err := analyzeRegexPattern(analyzer.RegexPattern, actualYAML, outcomes, a.Title())
-		if err != nil {
-			return nil, err
-		}
-		if result != nil {
-			return result, nil
-		}
-	} else if analyzer.RegexGroups != "" {
-		result, err := analyzeRegexGroups(analyzer.RegexGroups, actualYAML, outcomes, a.Title())
-		if err != nil {
-			return nil, err
-		}
-		if result != nil {
-			return result, nil
-		}
-	} else {
-		// fall through to comparing from the when key
-		result, err := analyzeWhenField(actual, outcomes, a.Title())
-		// A missing leaf and an explicit null both resolve to nil. Report a
-		// failed check only if an outcome actually tried to compare the value.
-		if err != nil && actual == nil {
-			message := fmt.Sprintf("Field %q is missing or null on %s %q", analyzer.YamlPath, analyzer.Kind, analyzer.Name)
-			return clusterResourceFailure(a.Title(), message), nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if result != nil {
-			return result, nil
-		}
+		return analyzeResourceMatch(matched, outcomes, title, clusterResourceIcon+"?w=13&h=16")
 	}
 
-	return clusterResourceFailure(a.Title(), "Invalid analyzer"), nil
+	if analyzer.RegexPattern != "" || analyzer.RegexGroups != "" {
+		actualYAML, err := yaml.Marshal(actual)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to marshal actual value")
+		}
+		if analyzer.RegexPattern != "" {
+			matched, err := regexp.Match(analyzer.RegexPattern, actualYAML)
+			if err != nil {
+				return nil, errors.Wrap(err, "failed to compile regex")
+			}
+			return analyzeResourceMatch(matched, outcomes, title, clusterResourceIcon)
+		}
+		result, err := analyzeRegexGroups(analyzer.RegexGroups, actualYAML, outcomes, title)
+		if err != nil {
+			// Regex group errors can include the captured resource value.
+			return clusterResourceFailure(title, "Invalid regexGroups expression or outcome"), nil
+		}
+		return result, nil
+	}
+
+	result, err := analyzeWhenField(actual, outcomes, title)
+	// A missing leaf and an explicit null both resolve to nil. Report a
+	// failed check only if an outcome actually tried to compare the value.
+	if err != nil && actual == nil {
+		message := fmt.Sprintf("Field %q is missing or null on %s %q", analyzer.YamlPath, analyzer.Kind, analyzer.Name)
+		return clusterResourceFailure(title, message), nil
+	}
+	return result, err
 }
 
-func analyzeValue(expected interface{}, actual interface{}, outcomes []*troubleshootv1beta2.Outcome, checkName string) (*AnalyzeResult, error) {
-	var err error
-
-	equal := reflect.DeepEqual(actual, expected)
-
-	result := &AnalyzeResult{
-		Title:   checkName,
-		IconKey: "kubernetes_text_analyze",
-		IconURI: "https://troubleshoot.sh/images/analyzer-icons/text-analyze.svg?w=13&h=16",
+func resourceValueMatches(raw string, actual any) (bool, error) {
+	// The spec loader already decoded literal strings. A schedule like
+	// "*/5 * * * *" would be treated as a YAML alias if decoded again.
+	value, isString := actual.(string)
+	if isString && raw == value {
+		return true, nil
 	}
 
-	for _, outcome := range outcomes {
-		if outcome.Fail != nil {
-			when := false
-			if outcome.Fail.When != "" {
-				when, err = strconv.ParseBool(outcome.Fail.When)
-				if err != nil {
-					return nil, errors.Wrapf(err, "failed to process when statement: %s", outcome.Fail.When)
-				}
-			}
-
-			if when == equal {
-				result.IsFail = true
-				result.Message = outcome.Fail.Message
-				result.URI = outcome.Fail.URI
-				return result, nil
-			}
-		} else if outcome.Warn != nil {
-			when := false
-			if outcome.Warn.When != "" {
-				when, err = strconv.ParseBool(outcome.Warn.When)
-				if err != nil {
-					return nil, errors.Wrapf(err, "failed to process when statement: %s", outcome.Warn.When)
-				}
-			}
-
-			if when == equal {
-				result.IsWarn = true
-				result.Message = outcome.Warn.Message
-				result.URI = outcome.Warn.URI
-				return result, nil
-			}
-		} else if outcome.Pass != nil {
-			when := true // default to passing when values are equal
-			if outcome.Pass.When != "" {
-				when, err = strconv.ParseBool(outcome.Pass.When)
-				if err != nil {
-					return nil, errors.Wrapf(err, "failed to process when statement: %s", outcome.Pass.When)
-				}
-			}
-
-			if when == equal {
-				result.IsPass = true
-				result.Message = outcome.Pass.Message
-				result.URI = outcome.Pass.URI
-				return result, nil
-			}
+	// Preserve typed values and explicitly YAML-encoded strings. A literal
+	// string that isn't a YAML document is simply a mismatch here.
+	var expected any
+	if err := yaml.Unmarshal([]byte(raw), &expected); err != nil {
+		if isString {
+			return false, nil
 		}
+		return false, errors.Wrap(err, "failed to parse expected value as YAML")
+	}
+	return reflect.DeepEqual(actual, expected), nil
+}
+
+func analyzeResourceMatch(matched bool, outcomes []*troubleshootv1beta2.Outcome, title, iconURI string) (*AnalyzeResult, error) {
+	seenCondition := false
+	for _, outcome := range outcomes {
+		var rule *troubleshootv1beta2.SingleOutcome
+		result := AnalyzeResult{Title: title, IconKey: "kubernetes_text_analyze", IconURI: iconURI}
+		switch {
+		case outcome.Fail != nil:
+			rule = outcome.Fail
+			result.IsFail = true
+		case outcome.Warn != nil:
+			rule = outcome.Warn
+			result.IsWarn = true
+		case outcome.Pass != nil:
+			rule = outcome.Pass
+			result.IsPass = true
+		default:
+			continue
+		}
+
+		// Without explicit conditions, pass on a match and fail or warn
+		// on a mismatch. After a condition, a blank when is the fallback.
+		if rule.When != "" {
+			seenCondition = true
+			when, err := strconv.ParseBool(rule.When)
+			if err != nil {
+				return nil, errors.Wrapf(err, "failed to process when statement: %s", rule.When)
+			}
+			if when != matched {
+				continue
+			}
+		} else if !seenCondition && matched != result.IsPass {
+			continue
+		}
+
+		result.Message = rule.Message
+		result.URI = rule.URI
+		return &result, nil
 	}
 
-	return clusterResourceFailure(checkName, "Invalid analyzer"), nil
+	return clusterResourceFailure(title, "Invalid analyzer"), nil
 }

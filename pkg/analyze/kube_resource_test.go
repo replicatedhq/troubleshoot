@@ -672,6 +672,155 @@ spec:
 	require.Equal(t, "ok", results[1].Message)
 }
 
+func TestClusterResourceLocalOutcomes(t *testing.T) {
+	dir := t.TempDir()
+	for file, data := range map[string]string{
+		"version.yaml": "version: v1",
+		"cluster-resources/cronjobs/default.json":               `{"items":[{"metadata":{"name":"backup"},"spec":{"schedule":"*/10 * * * *"}}]}`,
+		"cluster-resources/pod-disruption-budgets/default.json": `{"items":[{"metadata":{"name":"gateway"},"spec":{"minAvailable":"50%"}}]}`,
+		"cluster-resources/clusterroles.json":                   `{"items":[{"metadata":{"name":"writer"},"rules":[{"verbs":["*"]}]}]}`,
+	} {
+		path := filepath.Join(dir, file)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+		require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+	}
+
+	specs, _, err := parseAnalyzers(`apiVersion: troubleshoot.sh/v1beta2
+kind: Analyzer
+spec:
+  analyzers:
+    - clusterResource:
+        checkName: Backup schedule
+        kind: CronJob
+        name: backup
+        yamlPath: spec.schedule
+        expectedValue: "*/5 * * * *"
+        strict: true
+        outcomes:
+          - fail: {when: "false", message: incorrect}
+          - pass: {when: "true", message: correct}
+    - clusterResource:
+        checkName: Gateway PDB
+        kind: PodDisruptionBudget
+        name: gateway
+        yamlPath: spec.minAvailable
+        strict: true
+        outcomes:
+          - pass: {when: ">= 2", message: enough}
+          - fail: {message: insufficient}
+    - clusterResource:
+        checkName: No wildcard verbs
+        kind: ClusterRole
+        name: writer
+        yamlPath: rules.[0].verbs
+        regex: '\*'
+        strict: true
+        outcomes:
+          - fail: {when: "true", message: wildcard forbidden, uri: "https://example.com/rbac"}
+          - pass: {message: restricted access}
+`)
+	require.NoError(t, err)
+	require.Len(t, specs, 3)
+	for _, spec := range specs {
+		t.Run(spec.ClusterResource.CheckName, func(t *testing.T) {
+			results, err := AnalyzeLocal(t.Context(), dir, []*troubleshootv1beta2.Analyze{spec}, nil)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			result := results[0]
+			require.Equal(t, spec.ClusterResource.CheckName, result.Title)
+			require.True(t, result.Strict)
+			require.True(t, result.IsFail)
+			require.False(t, result.IsPass)
+			require.False(t, result.IsWarn)
+			switch spec.ClusterResource.Kind {
+			case "CronJob":
+				require.Equal(t, "incorrect", result.Message)
+			case "PodDisruptionBudget":
+				require.Contains(t, result.Message, "spec.minAvailable")
+				require.Contains(t, result.Message, "percentage")
+			case "ClusterRole":
+				require.Equal(t, "wildcard forbidden", result.Message)
+				require.Equal(t, "https://example.com/rbac", result.URI)
+				require.Empty(t, spec.ClusterResource.Outcomes[1].Pass.When)
+			}
+		})
+	}
+
+	// The same checks should pass for a matching schedule, a count and restricted verbs.
+	specs[0].ClusterResource.ExpectedValue = "*/10 * * * *"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cluster-resources/pod-disruption-budgets/default.json"),
+		[]byte(`{"items":[{"metadata":{"name":"gateway"},"spec":{"minAvailable":2}}]}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cluster-resources/clusterroles.json"),
+		[]byte(`{"items":[{"metadata":{"name":"writer"},"rules":[{"verbs":["get"]}]}]}`), 0600))
+	results, err := AnalyzeLocal(t.Context(), dir, specs, nil)
+	require.NoError(t, err)
+	require.Len(t, results, 3)
+	for i, message := range []string{"correct", "enough", "restricted access"} {
+		require.Equal(t, message, results[i].Message)
+		require.True(t, results[i].IsPass)
+		require.False(t, results[i].IsFail)
+		require.False(t, results[i].IsWarn)
+	}
+}
+
+func TestClusterResourceExpectedValueTypes(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		actual any
+		match  bool
+	}{
+		{"@daily", "@daily", true},
+		{"*", "*", true},
+		{"001", "001", true},
+		{"on", "on", true},
+		{"*/5 * * * *", "*/10 * * * *", false},
+		{`"true"`, "true", true},
+		{"'001'", "001", true},
+		{"!!str 001", "001", true},
+		{"|-\n  first\n  second", "first\nsecond", true},
+		{"3", 3, true},
+		{`"3"`, 3, false},
+		{"true", true, true},
+		{"[get, list]", []any{"get", "list"}, true},
+		{"replicas: 3", map[any]any{"replicas": 3}, true},
+	} {
+		matched, err := resourceValueMatches(tc.raw, tc.actual)
+		require.NoError(t, err, tc.raw)
+		require.Equal(t, tc.match, matched, tc.raw)
+	}
+}
+
+func TestClusterResourceRegexOutcomes(t *testing.T) {
+	get := func(string) ([]byte, error) {
+		return []byte(`{"items":[{"metadata":{"name":"writer"},"rules":[{"verbs":["get"]}]}]}`), nil
+	}
+	check := &troubleshootv1beta2.ClusterResource{
+		Kind: "ClusterRole", ClusterScoped: true, Name: "writer", YamlPath: "rules.[0].verbs",
+		RegexPattern: "get",
+		Outcomes: []*troubleshootv1beta2.Outcome{
+			{Warn: &troubleshootv1beta2.SingleOutcome{When: "true", Message: "first"}},
+			{Fail: &troubleshootv1beta2.SingleOutcome{When: "true", Message: "second"}},
+		},
+	}
+	a := &AnalyzeClusterResource{analyzer: check}
+	results, err := a.Analyze(get, nil)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.True(t, results[0].IsWarn)
+	require.False(t, results[0].IsFail)
+	require.False(t, results[0].IsPass)
+	require.Equal(t, "first", results[0].Message)
+
+	check.RegexPattern = ""
+	check.RegexGroups = "(?P<verb>get)"
+	check.Outcomes[0].Warn.When = "verb > list"
+	results, err = a.Analyze(get, nil)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.True(t, results[0].IsFail)
+	require.NotContains(t, results[0].Message, "get", "comparison errors must not disclose captured values")
+}
+
 func TestClusterResourceNullComparison(t *testing.T) {
 	get := func(string) ([]byte, error) {
 		return []byte(`{"items":[{"metadata":{"name":"backup"},"spec":{"startingDeadlineSeconds":null}}]}`), nil
