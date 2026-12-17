@@ -101,6 +101,10 @@ func unmarshalPreflightYAML(unmarshal func(any) error, value any) error {
 		if err := yaml.Unmarshal(data, &raw); err != nil {
 			return err
 		}
+		// A metadata-only update keeps the previously decoded items.
+		if raw.Items == nil {
+			return nil
+		}
 		if len(raw.Items) != len(p.Items) {
 			return fmt.Errorf("expected %d preflights in source document, found %d", len(p.Items), len(raw.Items))
 		}

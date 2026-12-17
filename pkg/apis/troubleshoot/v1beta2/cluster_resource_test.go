@@ -6,8 +6,21 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	yamlv2 "gopkg.in/yaml.v2"
 	"sigs.k8s.io/yaml"
 )
+
+func TestClusterResourcePartialYAML(t *testing.T) {
+	var resource ClusterResource
+	require.NoError(t, yamlv2.Unmarshal([]byte("kind: Node\nclusterScoped: false\nname: old"), &resource))
+	require.NoError(t, yamlv2.Unmarshal([]byte("name: new"), &resource))
+	require.Equal(t, "new", resource.Name)
+	require.Equal(t, "Node", resource.Kind)
+	require.False(t, resource.ClusterScoped)
+
+	require.NoError(t, yamlv2.Unmarshal([]byte("kind: ClusterRole"), &resource))
+	require.True(t, resource.ClusterScoped)
+}
 
 func TestClusterResourceDecodeOptions(t *testing.T) {
 	const data = `{"kind":"Deployment","namespce":"team"}`

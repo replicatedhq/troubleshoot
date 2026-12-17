@@ -72,6 +72,23 @@ spec:
 	require.True(t, analyzers[2].ClusterResource.ClusterScoped)
 }
 
+func TestClusterResourceJSONEscapes(t *testing.T) {
+	const spec = `{"apiVersion":"troubleshoot.sh/v1beta3","kind":"Preflight","spec":{"analyzers":[
+		{"clusterResource":{"kind":"Node","clusterScoped":false,"outcomes":[{"pass":{"message":"\ud83d\udc4d"}}]}},
+		{"clusterResource":{"kind":"ClusterRole"}}
+	]}}`
+	for _, strict := range []bool{false, true} {
+		kinds, err := LoadSpecsWithOptions(LoadOptions{Strict: strict}, spec)
+		require.NoError(t, err)
+		require.Len(t, kinds.Preflights, 1)
+		analyzers := kinds.Preflights[0].Spec.Analyzers
+		require.Len(t, analyzers, 2)
+		require.False(t, analyzers[0].ClusterResource.ClusterScoped)
+		require.Equal(t, "👍", analyzers[0].ClusterResource.Outcomes[0].Pass.Message)
+		require.True(t, analyzers[1].ClusterResource.ClusterScoped)
+	}
+}
+
 func TestLoadSpecsContinuesAfterDocumentErrors(t *testing.T) {
 	const input = `apiVersion: v1
 kind: Service
