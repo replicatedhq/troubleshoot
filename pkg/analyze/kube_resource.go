@@ -332,17 +332,14 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 	}
 	if analyzer.RegexPattern != "" || analyzer.RegexGroups != "" {
 		pattern := cmp.Or(analyzer.RegexPattern, analyzer.RegexGroups)
-		var actualYAML []byte
+		actualYAML, err := yaml.Marshal(actual)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to marshal actual value")
+		}
 		if actual == nil {
 			pattern, err = resourceNullPattern(pattern)
 			if err != nil {
 				return nil, errors.Wrap(err, "failed to compile regex")
-			}
-			actualYAML = []byte("null")
-		} else {
-			actualYAML, err = yaml.Marshal(actual)
-			if err != nil {
-				return nil, errors.Wrap(err, "failed to marshal actual value")
 			}
 		}
 		var result *AnalyzeResult
@@ -378,26 +375,34 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 }
 
 // Missing fields can match an explicit null alternative, such as ^(null|false).
-// Restrict matches to the entire literal so presence checks like \S+ or .*
-// cannot match the YAML representation of a missing field.
+// Only literals may match the letters in "null". A wildcard or character class
+// may consume the YAML newline, so both ^null$ and ^null\s+$ work while broad
+// presence checks like \S+ or .* cannot match a missing field.
 func resourceNullPattern(pattern string) (string, error) {
 	expr, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
 		return "", err
 	}
-	var literalsOnly func(*syntax.Regexp)
-	literalsOnly = func(r *syntax.Regexp) {
+	var restrict func(*syntax.Regexp)
+	restrict = func(r *syntax.Regexp) {
 		switch r.Op {
 		case syntax.OpAnyChar, syntax.OpAnyCharNotNL, syntax.OpCharClass:
-			*r = syntax.Regexp{Op: syntax.OpNoMatch}
+			class := syntax.Inst{Op: syntax.InstRune, Rune: r.Rune}
+			if r.Op == syntax.OpAnyChar || (r.Op == syntax.OpCharClass && class.MatchRune('\n')) {
+				*r = syntax.Regexp{Op: syntax.OpLiteral, Rune: []rune{'\n'}}
+			} else {
+				*r = syntax.Regexp{Op: syntax.OpNoMatch}
+			}
+		case syntax.OpEndText:
+			r.Op = syntax.OpEndLine
 		default:
 			for _, sub := range r.Sub {
-				literalsOnly(sub)
+				restrict(sub)
 			}
 		}
 	}
-	literalsOnly(expr)
-	return `\A(?:` + expr.String() + `)\z`, nil
+	restrict(expr)
+	return `\A(?:` + expr.String() + `)\n?\z`, nil
 }
 
 func resourceValueMatches(raw string, actual any) (bool, error) {

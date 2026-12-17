@@ -927,6 +927,8 @@ func TestClusterResourceRegexMissingField(t *testing.T) {
 	for _, tc := range []struct{ name, pattern, groups, when string }{
 		{"regex", `\S+`, "", "true"},
 		{"wildcard with unrelated literal", "^(nonnull|.+)$", "", "true"},
+		{"wildcard including newline", "(?s)^.+$", "", "true"},
+		{"character class including newline", "^[[:print:][:space:]]+$", "", "true"},
 		{"capture name is not a literal", "", "(?P<null>.+)", "null == null"},
 		{"regexGroups", "", `(?P<zone>\S+)`, "zone == null"},
 	} {
@@ -960,6 +962,10 @@ func TestClusterResourceMissingFieldOutcomes(t *testing.T) {
 		{"literal", "^null", "", "true", "false"},
 		{"alternative", "^(null|false)", "", "true", "false"},
 		{"anchored", "^null$", "", "true", "false"},
+		{"YAML newline", `^null\n$`, "", "true", "false"},
+		{"whitespace", `^null\s`, "", "true", "false"},
+		{"space class", `^null[[:space:]]+$`, "", "true", "false"},
+		{"capture with newline", "", `^(?P<state>null|true|false)\n$`, "state == null", ""},
 		{"explicit capture", "", "^(?P<state>null|false)", "state == null", ""},
 		{"negative condition", "^true", "", "false", "true"},
 		{"presence fallback", `\S+`, "", "", "true"},
