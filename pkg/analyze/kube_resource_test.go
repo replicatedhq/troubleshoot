@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/klog/v2"
 )
 
 func Test_findResource(t *testing.T) {
@@ -826,6 +828,44 @@ func TestClusterResourceRegexOutcomes(t *testing.T) {
 	require.NotContains(t, results[0].Message, "get", "comparison errors must not disclose captured values")
 }
 
+func TestClusterResourceRegexGroupDiagnostics(t *testing.T) {
+	const capture = "private-value"
+	get := func(string) ([]byte, error) {
+		return []byte(`{"items":[{"metadata":{"name":"app"},"data":{"key":"` + capture + `"}}]}`), nil
+	}
+	for _, tc := range []struct{ name, pattern, when, message, reason string }{
+		{"syntax", "(?P<value>", "", "", "missing closing )"},
+		{"condition", "(?P<value>.+)", "value", "", "unable to parse regex conditional"},
+		{"operator", "(?P<value>.+)", "value > other", "", `unexpected operator ">"`},
+		{"template", "(?P<value>.+)", "", "{{ fail .value }}", "template"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			t.Cleanup(klog.CaptureState().Restore)
+			klog.ClearLogger()
+			klog.LogToStderr(false)
+			klog.SetOutput(&logs)
+			a := &AnalyzeClusterResource{analyzer: &troubleshootv1beta2.ClusterResource{
+				Kind: "ConfigMap", Name: "app", YamlPath: "data.key", RegexGroups: tc.pattern,
+				Outcomes: []*troubleshootv1beta2.Outcome{
+					{Warn: &troubleshootv1beta2.SingleOutcome{When: tc.when, Message: tc.message}},
+				},
+			}}
+			results, err := a.Analyze(get, nil)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			require.True(t, results[0].IsFail)
+			klog.Flush()
+			for _, diagnostic := range []string{logs.String(), results[0].Message} {
+				require.Contains(t, diagnostic, "regexGroups")
+				require.Contains(t, diagnostic, "data.key")
+				require.Contains(t, diagnostic, tc.reason)
+				require.NotContains(t, diagnostic, capture)
+			}
+		})
+	}
+}
+
 func TestClusterResourceWarningOnly(t *testing.T) {
 	for _, tc := range []struct{ name, field, when string }{
 		{"numeric", "", "< 2"},
@@ -860,7 +900,7 @@ spec:
 				require.True(t, result.Strict)
 				require.Equal(t, "Replica count", result.Title)
 				require.False(t, result.IsFail)
-				require.False(t, result.IsPass)
+				require.Equal(t, replicas != "0", result.IsPass)
 				require.Equal(t, replicas == "0", result.IsWarn)
 				if result.IsWarn {
 					require.Equal(t, "too few replicas", result.Message)
@@ -912,7 +952,7 @@ func TestClusterResourceOptionalRegexWarning(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, results, 1)
 			require.False(t, results[0].IsFail)
-			require.False(t, results[0].IsPass)
+			require.Equal(t, !tc.warn, results[0].IsPass)
 			require.Equal(t, tc.warn, results[0].IsWarn)
 			if tc.warn {
 				require.Equal(t, "check rollout", results[0].Message)

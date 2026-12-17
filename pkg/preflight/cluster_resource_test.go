@@ -45,6 +45,15 @@ spec:
         outcomes:
           - fail: {when: "state == true", message: paused}
           - pass: {message: running}
+    - clusterResource:
+        checkName: Warn only
+        kind: Deployment
+        name: web
+        strict: true
+        yamlPath: metadata.name
+        regex: '^web'
+        outcomes:
+          - warn: {when: "false", message: unexpected name}
 `
 	loaded, err := loader.LoadSpecs(t.Context(), loader.LoadOptions{Strict: true, PreflightsOnly: true, RawSpec: spec})
 	require.NoError(t, err)
@@ -65,20 +74,29 @@ spec:
 			AllCollectedData: map[string][]byte{"cluster-resources/deployments/default.json": data},
 		}
 		results := collected.Analyze()
-		require.Len(t, results, 3)
+		require.Len(t, results, 4)
+		output := ShowTextResultsStructured("rollout", results)
+		require.Empty(t, output.Warn)
+		if paused {
+			require.Len(t, output.Fail, 3)
+			require.Len(t, output.Pass, 1)
+			require.Equal(t, "Warn only", output.Pass[0].Title)
+		} else {
+			require.Empty(t, output.Fail)
+			require.Len(t, output.Pass, len(results))
+		}
 		for _, result := range results {
 			require.True(t, result.Strict)
 			require.False(t, result.IsWarn)
-			require.Equal(t, paused, result.IsFail, result.Title)
+			failed := paused && result.Title != "Warn only"
+			require.Equal(t, failed, result.IsFail, result.Title)
+			require.Equal(t, !failed, result.IsPass, result.Title)
 			switch {
-			case paused:
-				require.False(t, result.IsPass)
+			case failed:
 				require.Equal(t, "paused", result.Message)
-			case result.Title == "Fail only":
-				require.False(t, result.IsPass)
+			case result.Title == "Fail only" || result.Title == "Warn only":
 				require.Empty(t, result.Message)
 			default:
-				require.True(t, result.IsPass)
 				require.Equal(t, "running", result.Message)
 			}
 		}
@@ -87,5 +105,51 @@ spec:
 		} else {
 			require.Zero(t, checkOutcomesToExitCode(results))
 		}
+	}
+}
+
+func TestClusterResourceMixedRegexOutcomes(t *testing.T) {
+	const spec = `apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+spec:
+  analyzers:
+    - clusterResource:
+        checkName: Deployment rollout
+        kind: Deployment
+        name: web
+        strict: true
+        yamlPath: spec.paused
+        regex: '^true'
+        outcomes:
+          - fail: {when: "true", message: paused}
+          - warn: {when: "false", message: check rollout}
+`
+	loaded, err := loader.LoadSpecs(t.Context(), loader.LoadOptions{Strict: true, PreflightsOnly: true, RawSpec: spec})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		spec, message string
+		exitCode      int
+	}{
+		{`{}`, "check rollout", constants.EXIT_CODE_WARN},
+		{`{"paused":false}`, "check rollout", constants.EXIT_CODE_WARN},
+		{`{"paused":true}`, "paused", constants.EXIT_CODE_FAIL},
+	} {
+		t.Run(tc.spec, func(t *testing.T) {
+			collected := ClusterCollectResult{
+				Context: t.Context(),
+				Spec:    loaded.PreflightDocuments[0].V1Beta2,
+				AllCollectedData: map[string][]byte{
+					"cluster-resources/deployments/default.json": []byte(`{"items":[{"metadata":{"name":"web"},"spec":` + tc.spec + `}]}`),
+				},
+			}
+			results := collected.Analyze()
+			require.Len(t, results, 1)
+			require.True(t, results[0].Strict)
+			require.False(t, results[0].IsPass)
+			require.Equal(t, tc.exitCode == constants.EXIT_CODE_WARN, results[0].IsWarn)
+			require.Equal(t, tc.exitCode == constants.EXIT_CODE_FAIL, results[0].IsFail)
+			require.Equal(t, tc.message, results[0].Message)
+			require.Equal(t, tc.exitCode, checkOutcomesToExitCode(results))
+		})
 	}
 }

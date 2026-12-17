@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"text/template"
 
 	"github.com/pkg/errors"
 	"github.com/replicatedhq/troubleshoot/internal/clusterresources"
@@ -52,12 +53,15 @@ func (a *AnalyzeClusterResource) Analyze(getFile getCollectedFileContents, findF
 		result = clusterResourceFailure(a.Title(), message)
 	} else if a.missingRequiredOutcome(result) {
 		result = clusterResourceFailure(a.Title(), "Invalid analyzer")
+	} else if !result.IsWarn && !result.IsFail {
+		// A healthy check with only warn/fail rules has no explicit pass.
+		// Give it a severity so structured preflight output includes it.
+		result.IsPass = true
 	}
 	return []*AnalyzeResult{result}, nil
 }
 
-// A check with only warning or failure conditions can have no severity on
-// healthy data. An explicit pass condition still requires a matching outcome.
+// An explicit pass condition requires a matching outcome.
 func (a *AnalyzeClusterResource) missingRequiredOutcome(result *AnalyzeResult) bool {
 	if result == nil {
 		return true
@@ -339,6 +343,9 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		if actual == nil {
 			pattern, err = resourceNullPattern(pattern)
 			if err != nil {
+				if analyzer.RegexPattern == "" {
+					return a.regexGroupsFailure(err), nil
+				}
 				return nil, errors.Wrap(err, "failed to compile regex")
 			}
 		}
@@ -355,8 +362,7 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		} else {
 			result, err = analyzeRegexGroups(pattern, actualYAML, outcomes, title)
 			if err != nil {
-				// Regex group errors can include the captured resource value.
-				return clusterResourceFailure(title, "Invalid regexGroups expression or outcome"), nil
+				return a.regexGroupsFailure(err), nil
 			}
 		}
 		if actual == nil && a.missingRequiredOutcome(result) {
@@ -372,6 +378,19 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		return missingField(), nil
 	}
 	return result, err
+}
+
+func (a *AnalyzeClusterResource) regexGroupsFailure(err error) *AnalyzeResult {
+	// A template can include captured resource data in its execution error.
+	// Keep those values out of both preflight results and logs.
+	var execErr template.ExecError
+	if errors.As(err, &execErr) {
+		err = errors.New("failed to execute outcome message template")
+	}
+	check := a.analyzer
+	message := fmt.Sprintf("Cannot evaluate regexGroups for field %q on %s %q: %v", check.YamlPath, check.Kind, check.Name, err)
+	klog.Error(message)
+	return clusterResourceFailure(a.Title(), message)
 }
 
 // Missing fields can match an explicit null alternative, such as ^(null|false).
