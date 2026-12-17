@@ -13,7 +13,6 @@ import (
 
 	"github.com/pkg/errors"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
-	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/redact"
 	"golang.org/x/sync/errgroup"
 	"k8s.io/klog/v2"
@@ -65,72 +64,16 @@ func isRedactionArchive(name string) bool {
 	return filepath.Ext(name) == ".tar" || filepath.Ext(name) == ".tgz" || strings.HasSuffix(name, ".tar.gz")
 }
 
-// savePodLogs links either <pod>/<container>.log or <pod>.log, optionally
-// prefixed by a collector name. It uses the same layout for previous logs.
-func isPodLogAlias(file, name string) bool {
-	pod := filepath.Base(filepath.Dir(file))
-	log := filepath.Base(file)
-	base := filepath.Base(name)
-	return strings.HasSuffix("/"+filepath.ToSlash(name), "/"+pod+"/"+log) ||
-		base == pod+".log" ||
-		(strings.HasSuffix(log, "-previous.log") && base == pod+"-previous.log")
-}
-
-// SymLinkResult shares a slice between all names of an in-memory file.
-// Group by backing storage so equal contents in independent files stay separate.
-func memoryRedactionTargets(input CollectorResult, hasExclusions bool) map[string]redactionTarget {
-	type buffer struct {
-		start *byte
-		size  int
-	}
-	groups := make(map[buffer][]string)
-	targets := make(map[string]redactionTarget, len(input))
-	for name, data := range input {
-		if len(data) == 0 {
-			if data != nil {
-				targets[name] = redactionTarget{data: data}
-			}
-			continue
-		}
-		key := buffer{&data[0], len(data)}
-		groups[key] = append(groups[key], name)
-	}
-
-	// For pod logs prefer the collector path over legacy analyzer keys.
-	const podLogs = constants.CLUSTER_RESOURCES_DIR + "/" + constants.CLUSTER_RESOURCES_PODS_LOGS + "/"
-	for _, names := range groups {
-		slices.Sort(names)
-		i := slices.IndexFunc(names, func(name string) bool { return strings.HasPrefix(filepath.ToSlash(name), podLogs) })
-		if i > 0 {
-			names[0], names[i] = names[i], names[0]
-		}
-		file := names[0]
-		target := redactionTarget{data: input[file]}
-		for _, name := range names[1:] {
-			// Without exclusions a reused buffer does not establish an alias
-			// unless the paths match the pod log collector's layout.
-			if hasExclusions || (i >= 0 && isPodLogAlias(file, name)) {
-				target.aliases = append(target.aliases, name)
-			} else {
-				targets[name] = redactionTarget{data: input[name]}
-			}
-		}
-		targets[file] = target
-	}
-	return targets
-}
-
 // Group the names of each file before any worker can replace it. A selector
 // may match an alias, the target, or both, but the file is only redacted once.
 func redactionTargets(bundlePath string, input CollectorResult, policy redact.Policy) (map[string]redactionTarget, error) {
-	if bundlePath == "" && (policy.HasExclusions() || policy.HasCustomFileSelectors()) {
-		return memoryRedactionTargets(input, policy.HasExclusions()), nil
-	}
 	targets := make(map[string]redactionTarget, len(input))
 	var root string
 	linkedDirs := map[string]bool{}
 	for name, data := range input {
 		if data != nil {
+			// In memory each key is a file. Sharing a byte slice says nothing
+			// about which file selectors should apply.
 			target := targets[name]
 			target.data = data
 			targets[name] = target
@@ -242,9 +185,6 @@ func RedactResultWithPolicy(bundlePath string, input CollectorResult, policy red
 			if data != nil {
 				memoryMu.Lock()
 				input[file] = data
-				for _, alias := range target.aliases {
-					input[alias] = data
-				}
 				memoryMu.Unlock()
 			}
 			return nil
@@ -263,7 +203,7 @@ func (target redactionTarget) redactFile(bundlePath, file string, policy redact.
 	if isRedactionArchive(file) {
 		archive = file
 	} else if policy.HasExclusions() {
-		// Match the lexical order of in-memory aliases on disk as well.
+		// Use the lexically first archive alias regardless of map order.
 		for _, alias := range target.aliases {
 			if isRedactionArchive(alias) && (archive == "" || alias < archive) {
 				archive = alias

@@ -12,13 +12,25 @@ import (
 )
 
 func TestRedactorValidationWithExclusions(t *testing.T) {
-	const exclusion = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec: {builtinRedactors: {excludeFiles: ['*.log']}}"
+	const header = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\n"
+	const exclusion = header + "spec: {builtinRedactors: {excludeFiles: ['*.log']}}"
 	const headerless = "spec: {redactors: [{removals: {values: [clientID]}}]}"
+	for _, invalid := range []string{
+		header + "spec: {builtinRedactors: {excludeFiles: '*.log'}}",
+		"spec:\n  redactors: [clientID",
+	} {
+		_, err := LoadRedactors(exclusion, invalid)
+		require.ErrorIs(t, err, ErrInvalidRedactor)
+		require.NotContains(t, err.Error(), "clientID")
+	}
+	exclusions, err := LoadRedactors(exclusion)
+	require.NoError(t, err)
 	for _, doc := range []string{
 		headerless,
+		"apiVersion: troubleshoot.sh/v1beta2\nspec: {redactors: []}",
 		"apiVersion: v1\nkind: ConfigMap\ndata:\n  redactor-spec: |\n    " + headerless,
-		"apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{removals: {value: [clientID]}}]",
-		"apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{removals: {Values: [clientID]}}]",
+		header + "spec:\n  redactors: [{removals: {value: [clientID]}}]",
+		header + "spec:\n  redactors: [{removals: {Values: [clientID]}}]",
 		"apiVersion: troubleshoot.sh/v1beta3\nkind: Redactor\nspec:\n  redactors: [{removals: {values: [clientID]}}]\n  redactors: []",
 		`{"apiVersion":"troubleshoot.sh/v1beta2","kind":"Redactor","spec":{"redactors":[{"removals":{"values":["clientID"]}}],"redactors":[]}}`,
 	} {
@@ -26,9 +38,7 @@ func TestRedactorValidationWithExclusions(t *testing.T) {
 		require.NoError(t, err)
 		_, err = kinds.MergedRedactor()
 		require.NoError(t, err)
-		another, err := LoadRedactors(exclusion)
-		require.NoError(t, err)
-		kinds.Add(another)
+		kinds.Add(exclusions)
 		_, err = kinds.MergedRedactor()
 		require.ErrorIs(t, err, ErrInvalidRedactor)
 		require.NotContains(t, err.Error(), "clientID")

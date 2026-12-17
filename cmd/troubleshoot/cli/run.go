@@ -479,7 +479,8 @@ func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) 
 		return nil, nil, err
 	}
 	if rules != nil {
-		additionalRedactors.Spec.AppendRules(rules.Spec)
+		additionalRedactors.Spec.Redactors = rules.Spec.Redactors
+		additionalRedactors.Spec.BuiltinRedactors = rules.Spec.BuiltinRedactors
 	}
 
 	// dedupe specs

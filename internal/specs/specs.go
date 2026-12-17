@@ -2,18 +2,15 @@ package specs
 
 import (
 	"context"
-	"crypto/tls"
 	stderrors "errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/fatih/color"
@@ -93,7 +90,7 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 	}
 
 	kinds := loader.NewTroubleshootKinds()
-	allURLSpecs := loader.NewTroubleshootKinds()
+	downloads := loader.NewTroubleshootKinds()
 	loadOptions := loader.LoadOptions{
 		Client:          client,
 		Namespace:       vp.GetString("namespace"),
@@ -101,24 +98,20 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 		StrictRedactors: !preflightsOnly,
 	}
 
-	// A positional source already supplies its embedded redactors. Load it
-	// once as a bundle, then add only previously unseen --redactors inputs.
 	sources := slices.Clone(args)
 	var redactors []string
 	if !preflightsOnly {
 		redactors = vp.GetStringSlice("redactors")
-		for _, source := range redactors {
-			if !slices.Contains(sources, source) {
-				sources = append(sources, source)
+		for _, uri := range redactors {
+			if !slices.Contains(sources, uri) {
+				sources = append(sources, uri)
 			}
 		}
 	}
 	for i, v := range sources {
 		redactorIndex := slices.Index(redactors, v)
 		requestedRedactor := redactorIndex >= 0
-		// Keep the legacy order for custom rules as well as collectors.
-		// Local inputs (including --redactors) run before HTTP inputs.
-		dest := kinds
+		var downloadHost string
 		var rawSpecs []string
 		if strings.HasPrefix(v, "secret/") {
 			// format secret/namespace-name/secret-name[/data-key]
@@ -208,28 +201,21 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 				if !util.IsURL(v) {
 					return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, fmt.Errorf("%s is not a URL and was not found", v))
 				}
-
-				parsedURL, err := url.ParseRequestURI(v)
-				if err != nil {
-					return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
-				}
-
-				var rawURLSpec string
 				headers := map[string]string{}
 
-				if parsedURL.Host == "kots.io" {
+				if u.Host == "kots.io" {
 					headers["User-Agent"] = "Replicated_Troubleshoot/v1beta1"
 				}
-				rawURLSpec, err = downloadFromHttpURL(ctx, v, headers)
+				rawURLSpec, err := downloadFromHttpURL(ctx, v, headers)
 				if err != nil {
 					if requestedRedactor {
-						return nil, RedactorDownloadError(parsedURL.Host, err)
+						return nil, RedactorDownloadError(u.Host, err)
 					}
-					fmt.Println(color.YellowString("failed to download spec from URI %q: %s\n", parsedURL.Host, downloadErrorReason(err)))
+					fmt.Println(color.YellowString("failed to download spec from URI %q: %s\n", u.Host, downloadErrorReason(err)))
 					continue
 				}
 				rawSpecs = append(rawSpecs, rawURLSpec)
-				dest = allURLSpecs
+				downloadHost = u.Host
 			}
 		}
 		if preflightsOnly {
@@ -237,43 +223,47 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 			loadOptions.RawSpecs = append(loadOptions.RawSpecs, rawSpecs...)
 			continue
 		}
+		// Parse a shared input only once. A redactor-only source must
+		// never contribute collectors or resolve unrelated references.
+		var source *loader.TroubleshootKinds
+		var err error
 		if i >= len(args) {
-			// Ignore any collectors packaged with a redactor-only input.
-			name := fmt.Sprintf("--redactors input %d", redactorIndex+1)
-			if err := dest.AddRedactorSource(name, rawSpecs...); err != nil {
-				return nil, err
-			}
-			continue
+			source, err = loader.LoadRedactors(rawSpecs...)
+		} else {
+			loadOptions.RawSpecs = rawSpecs
+			source, err = loader.LoadSpecs(ctx, loadOptions)
 		}
-
-		// A shared source must satisfy --redactors even when it also
-		// provides a valid bundle. Parse it only once.
-		loadOptions.RawSpecs = rawSpecs
-		source, err := loader.LoadSpecs(ctx, loadOptions)
 		if err != nil {
-			if dest != allURLSpecs || requestedRedactor || errors.Is(err, loader.ErrInvalidRedactor) {
+			if requestedRedactor {
+				return nil, errors.Wrapf(err, "--redactors input %d", redactorIndex+1)
+			}
+			if downloadHost == "" || errors.Is(err, loader.ErrInvalidRedactor) {
 				return nil, err
 			}
-			fmt.Println(color.YellowString("failed to load spec from URI %q: %v\n", v, err))
+			fmt.Println(color.YellowString("failed to load spec from URI %q: %v\n", downloadHost, err))
 			continue
 		}
-		if requestedRedactor && len(source.RedactorsV1Beta2) == 0 {
-			return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES,
-				errors.Wrapf(loader.ErrInvalidRedactor, "--redactors input %d: expected a Redactor spec", redactorIndex+1))
+		if requestedRedactor {
+			if err := source.RequireRedactor(fmt.Sprintf("--redactors input %d", redactorIndex+1)); err != nil {
+				return nil, err
+			}
 		}
-		if dest == allURLSpecs {
+		if downloadHost != "" {
 			// Never follow a second URI from a downloaded bundle.
 			for i := range source.SupportBundlesV1Beta2 {
 				source.SupportBundlesV1Beta2[i].Spec.Uri = ""
 			}
+			downloads.Add(source)
+		} else {
+			kinds.Add(source)
 		}
-		dest.Add(source)
 	}
 
 	if preflightsOnly {
 		return loader.LoadSpecs(ctx, loadOptions)
 	}
-	kinds.Add(allURLSpecs)
+	// Local specs (including --redactors) have always run before HTTP specs.
+	kinds.Add(downloads)
 
 	if vp.GetBool("load-cluster-specs") {
 		clusterKinds, err := LoadFromCluster(ctx, client, vp.GetStringSlice("selector"), vp.GetString("namespace"))
@@ -323,10 +313,6 @@ func RedactorDownloadError(host string, err error) error {
 
 func downloadErrorReason(err error) string {
 	var status HTTPStatusError
-	var dns *net.DNSError
-	var cert *tls.CertificateVerificationError
-	var record tls.RecordHeaderError
-	var network net.Error
 	switch {
 	case errors.As(err, &status):
 		return status.Error()
@@ -334,18 +320,9 @@ func downloadErrorReason(err error) string {
 		return context.Canceled.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return context.DeadlineExceeded.Error()
-	case errors.As(err, &dns):
-		return "DNS lookup failed"
-	case errors.Is(err, syscall.ECONNREFUSED):
-		return "connection refused"
-	case errors.As(err, &cert):
-		return "TLS certificate verification failed"
-	case errors.As(err, &record):
-		return "TLS handshake failed"
-	case errors.As(err, &network) && network.Timeout():
-		return "request timed out"
+	default:
+		return "request failed"
 	}
-	return "request failed"
 }
 
 func downloadFromHttpURL(ctx context.Context, url string, headers map[string]string) (string, error) {

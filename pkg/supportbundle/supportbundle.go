@@ -296,7 +296,7 @@ func CollectSupportBundleFromURI(specURI string, redactorURIs []string, opts Sup
 		return nil, errors.Wrap(err, "could not bundle from URI")
 	}
 	supportBundle, upstream := resolveBundleURI(supportBundle)
-	additionalRedactors, err := loadBundleRedactors(docs, redactorURIs, upstream)
+	additionalRedactors, err := loadBundleRedactors(specURI, docs, redactorURIs, upstream)
 	if err != nil {
 		return nil, err
 	}

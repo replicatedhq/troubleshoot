@@ -33,6 +33,10 @@ func TestBundleRedactionEntryPoints(t *testing.T) {
 	// Masking the key before the value prevents the ID regex from matching.
 	const maskKey = header + "  redactors: [{removals: {values: [customer_id]}}]\n"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/mask-id" {
+			fmt.Fprint(w, maskID)
+			return
+		}
 		fmt.Fprint(w, bundle+"---\n"+maskKey)
 		if req.URL.Path != "/positional" {
 			fmt.Fprint(w, "---\n"+exclude)
@@ -54,24 +58,27 @@ func TestBundleRedactionEntryPoints(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want+"\n", string(data))
 	}
-	t.Run("local rules precede positional URL rules without exclusions", func(t *testing.T) {
-		viper.Reset()
-		viper.Set("redactors", []string{testutils.ServeFromFilePath(t, maskID)})
-		sb, rules, err := loadSpecs(t.Context(), []string{srv.URL + "/positional"}, fake.NewSimpleClientset())
+	t.Run("embedded exclusions preserve explicit SDK order", func(t *testing.T) {
+		spec := testutils.ServeFromFilePath(t, bundle+"---\n"+exclude)
+		rules := []string{srv.URL + "/mask-id", testutils.ServeFromFilePath(t, maskKey)}
+		sdk, err := supportbundle.CollectSupportBundleFromURI(spec, rules, options(true))
 		require.NoError(t, err)
-		result, err := supportbundle.CollectSupportBundleFromSpec(&sb.Spec, rules, options(true))
-		require.NoError(t, err)
-		check(t, result.ArchivePath, "password=***HIDDEN***; ***HIDDEN***=***HIDDEN***")
+		check(t, sdk.ArchivePath, "password=original; ***HIDDEN***=***HIDDEN***")
 	})
 	wrapped := fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\ndata:\n  support-bundle-spec: %q\n  redactor-spec: %q\n", bundle+"---\n"+maskID, exclude)
 	for _, tc := range []struct{ name, spec, rules, want string }{
+		{"local rules before positional URL", srv.URL + "/positional", maskID, "password=***HIDDEN***; ***HIDDEN***=***HIDDEN***"},
 		{"wrapped", bundle, wrapped, "password=original; customer_id=***HIDDEN***"},
 		{"commented separator", bundle, exclude + "--- # custom rules\r\n" + maskID, "password=original; customer_id=***HIDDEN***"},
 		{"upstream", strings.Replace(bundle, "spec:\n", "spec:\n  uri: "+srv.URL+"\n", 1), maskID, "password=***HIDDEN***; ***HIDDEN***=***HIDDEN***"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			viper.Reset()
-			spec, rules := testutils.ServeFromFilePath(t, tc.spec), testutils.ServeFromFilePath(t, tc.rules)
+			spec := tc.spec
+			if !strings.HasPrefix(spec, srv.URL) {
+				spec = testutils.ServeFromFilePath(t, spec)
+			}
+			rules := testutils.ServeFromFilePath(t, tc.rules)
 			viper.Set("redactors", []string{rules})
 			sb, r, err := loadSpecs(t.Context(), []string{spec}, fake.NewSimpleClientset())
 			require.NoError(t, err)

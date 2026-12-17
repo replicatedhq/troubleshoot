@@ -167,34 +167,34 @@ func TestRedactResultSymlinkTargetOnce(t *testing.T) {
 }
 
 func TestRedactResultSharedBuffer(t *testing.T) {
-	redact.ResetRedactionList()
-	t.Cleanup(redact.ResetRedactionList)
-	buf := []byte("customer account")
-	const podLog = "cluster-resources/pods/logs/default/example/server.log"
-	input := CollectorResult{"a.log": buf, "b.log": buf, podLog: buf}
-	require.NoError(t, input.SymLinkResult("", "/example.log", podLog))
-	require.NoError(t, RedactResult("", input, []*troubleshootv1beta2.Redact{
-		{FileSelector: troubleshootv1beta2.FileSelector{File: "b.log"}, Removals: troubleshootv1beta2.Removals{Values: []string{"customer"}}},
-		{FileSelector: troubleshootv1beta2.FileSelector{File: "example.log"}, Removals: troubleshootv1beta2.Removals{Values: []string{"account"}}},
-	}))
-	require.Equal(t, "customer account", string(input["a.log"]))
-	require.Equal(t, "***HIDDEN*** account", string(input["b.log"]))
-	require.Equal(t, "customer ***HIDDEN***", string(input[podLog]))
-	require.Equal(t, string(input[podLog]), string(input["/example.log"]))
-	require.Len(t, redact.GetRedactionList().ByFile["b.log"], 1)
+	// Changing a selector on a.log must not prevent b.log from masking its value.
+	for _, exclusions := range [][]string{nil, {"unrelated.csv"}} {
+		data := []byte("customer_id=abc123")
+		input := CollectorResult{"a.log": data, "b.log": data}
+		policy, err := redact.NewPolicy(troubleshootv1beta2.RedactorSpec{
+			BuiltinRedactors: &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: exclusions},
+			Redactors: []*troubleshootv1beta2.Redact{
+				{FileSelector: troubleshootv1beta2.FileSelector{File: "a.log"}, Removals: troubleshootv1beta2.Removals{Values: []string{"customer_id"}}},
+				{FileSelector: troubleshootv1beta2.FileSelector{File: "b.log"}, Removals: troubleshootv1beta2.Removals{Regex: []troubleshootv1beta2.Regex{{Redactor: "(customer_id=)(?P<mask>[a-z0-9]+)"}}}},
+			},
+		})
+		require.NoError(t, err)
+		require.NoError(t, RedactResultWithPolicy("", input, policy))
+		require.Equal(t, "***HIDDEN***=abc123", string(input["a.log"]))
+		require.Equal(t, "customer_id=***HIDDEN***", string(input["b.log"]))
+	}
 }
 
 func TestRedactResultArchive(t *testing.T) {
 	t.Chdir(t.TempDir())
-	t.Run("disk", func(t *testing.T) { checkArchive(t, t.TempDir(), "logs.tar", "alias.log") })
-	t.Run("memory", func(t *testing.T) { checkArchive(t, "", "logs.tar", "alias.log") })
-	t.Run("disk archive alias", func(t *testing.T) { checkArchive(t, t.TempDir(), "data.bin", "logs.tar") })
-	t.Run("memory archive alias", func(t *testing.T) { checkArchive(t, "", "data.bin", "logs.tar") })
+	t.Run("legacy", func(t *testing.T) { checkArchive(t, t.TempDir(), "logs.tar", false) })
+	t.Run("memory", func(t *testing.T) { checkArchive(t, "", "logs.tar", true) })
+	t.Run("archive alias", func(t *testing.T) { checkArchive(t, t.TempDir(), "data.bin", true) })
 	require.NoFileExists(t, "logs.tar")
 	require.NoFileExists(t, "data.bin")
 }
 
-func checkArchive(t *testing.T, dir, file, alias string) {
+func checkArchive(t *testing.T, dir, file string, exclude bool) {
 	t.Helper()
 	t.Cleanup(redact.ResetRedactionList)
 	var archive bytes.Buffer
@@ -206,26 +206,24 @@ func checkArchive(t *testing.T, dir, file, alias string) {
 	require.NoError(t, w.Close())
 	input := NewResult()
 	require.NoError(t, input.SaveResult(dir, file, &archive))
-	// A second alias with a conflicting extension must not make format
-	// selection depend on map iteration order.
-	require.NoError(t, input.SymLinkResult(dir, "z.tgz", file))
-	require.NoError(t, input.SymLinkResult(dir, alias, file))
-	policy, err := redact.NewPolicy(troubleshootv1beta2.RedactorSpec{
-		BuiltinRedactors: &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: []string{file, alias, "z.tgz", "app.log"}},
-	})
-	require.NoError(t, err)
-	require.NoError(t, RedactResultWithPolicy(dir, input, policy))
-	report := policy.FinishReport()
-	require.Empty(t, report.SkippedBuiltinRedactors)
-	require.Len(t, report.ByFile["app.log"], 1)
-	if dir == "" {
-		require.Equal(t, input[file], input[alias])
-	} else {
-		target, err := os.Readlink(filepath.Join(dir, alias))
+	if exclude {
+		if dir != "" {
+			// Only aliases identify the archive. Map order must not choose its format.
+			require.NoError(t, input.SymLinkResult(dir, "z.tgz", file))
+			require.NoError(t, input.SymLinkResult(dir, "logs.tar", file))
+		}
+		policy, err := redact.NewPolicy(troubleshootv1beta2.RedactorSpec{
+			BuiltinRedactors: &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: []string{"**"}},
+		})
 		require.NoError(t, err)
-		require.Equal(t, file, target)
+		require.NoError(t, RedactResultWithPolicy(dir, input, policy))
+		report := policy.FinishReport()
+		require.Empty(t, report.SkippedBuiltinRedactors)
+		require.Len(t, report.ByFile["app.log"], 1)
+	} else {
+		require.NoError(t, RedactResult(dir, input, nil))
 	}
-	f, err := input.GetReader(dir, alias)
+	f, err := input.GetReader(dir, "logs.tar")
 	require.NoError(t, err)
 	defer f.Close()
 	r := tar.NewReader(f)

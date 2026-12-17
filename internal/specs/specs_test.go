@@ -3,18 +3,14 @@ package specs
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"github.com/google/uuid"
@@ -237,51 +233,34 @@ spec:
 }
 
 func TestOverlappingRedactorSources(t *testing.T) {
+	const bundle = "apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle\n"
+	const rules = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  redactors: [{name: embedded}]"
 	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
-		fmt.Fprint(w, `apiVersion: troubleshoot.sh/v1beta2
-kind: SupportBundle
----
-apiVersion: troubleshoot.sh/v1beta2
-kind: Redactor
-spec:
-  builtinRedactors: {excludeFiles: ["logs/*.log"]}
-  redactors: [{name: embedded, removals: {values: [clientID]}}]
-`)
+		fmt.Fprint(w, bundle+"---\n"+rules+"\n  builtinRedactors: {excludeFiles: ['logs/*.log']}")
 	}))
 	defer server.Close()
-	extra := testutils.ServeFromFilePath(t, `apiVersion: troubleshoot.sh/v1beta2
-kind: Redactor
-spec:
-  redactors: [{name: extra, removals: {values: [accountID]}}]`)
+	extra := testutils.ServeFromFilePath(t, strings.Replace(rules, "embedded", "extra", 1))
 	vp := viper.New()
 	vp.Set("redactors", []string{server.URL, extra, extra})
 	kinds, err := LoadFromCLIArgs(t.Context(), nil, []string{server.URL}, vp)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, requests.Load())
 	require.Len(t, kinds.SupportBundlesV1Beta2, 1)
-	rules, err := kinds.MergedRedactor()
+	merged, err := kinds.MergedRedactor()
 	require.NoError(t, err)
-	require.NotNil(t, rules)
-	require.Len(t, rules.Spec.Redactors, 2)
-	require.Equal(t, "extra", rules.Spec.Redactors[0].Name)
-	require.Equal(t, "embedded", rules.Spec.Redactors[1].Name)
-	require.NotNil(t, rules.Spec.BuiltinRedactors)
-	require.Equal(t, []string{"logs/*.log"}, rules.Spec.BuiltinRedactors.ExcludeFiles)
-}
+	require.Len(t, merged.Spec.Redactors, 2)
+	require.Equal(t, "extra", merged.Spec.Redactors[0].Name)
+	require.Equal(t, "embedded", merged.Spec.Redactors[1].Name)
+	require.Equal(t, []string{"logs/*.log"}, merged.Spec.BuiltinRedactors.ExcludeFiles)
 
-func TestOverlappingSourceRequiresRedactor(t *testing.T) {
-	bundle := testutils.ServeFromFilePath(t, "apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle")
-	empty := testutils.ServeFromFilePath(t, "")
-	vp := viper.New()
-	vp.Set("redactors", []string{bundle})
-	_, err := LoadFromCLIArgs(t.Context(), nil, []string{bundle}, vp)
-	require.ErrorIs(t, err, loader.ErrInvalidRedactor)
-
-	vp.Set("redactors", []string{empty})
-	_, err = LoadFromCLIArgs(t.Context(), nil, []string{bundle, empty}, vp)
-	require.ErrorIs(t, err, loader.ErrInvalidRedactor)
+	for _, doc := range []string{bundle, ""} {
+		path := testutils.ServeFromFilePath(t, doc)
+		vp.Set("redactors", []string{path})
+		_, err := LoadFromCLIArgs(t.Context(), nil, []string{server.URL, path}, vp)
+		require.ErrorIs(t, err, loader.ErrInvalidRedactor)
+	}
 }
 
 func TestRedactorHTTPStatus(t *testing.T) {
@@ -316,24 +295,10 @@ func TestRedactorDownloadError(t *testing.T) {
 		var exitErr *types.ExitCodeError
 		require.ErrorAs(t, err, &exitErr)
 		require.Equal(t, constants.EXIT_CODE_CATCH_ALL, exitErr.ExitStatus())
-		require.EqualError(t, err, "failed to download Redactor input from rules.example.com: context canceled")
-	}
-}
-
-func TestRedactorDownloadCauses(t *testing.T) {
-	for _, tc := range []struct {
-		cause error
-		want  string
-	}{
-		{&net.DNSError{Name: "private.example.org", Err: "no such host"}, "DNS lookup failed"},
-		{syscall.ECONNREFUSED, "connection refused"},
-		{&tls.CertificateVerificationError{Err: fmt.Errorf("private certificate")}, "TLS certificate verification failed"},
-		{fmt.Errorf("invalid Location header with private token"), "request failed"},
-	} {
-		cause := &url.Error{Op: "Get", URL: "https://private.example.org/?token=private", Err: tc.cause}
-		err := RedactorDownloadError("rules.example.org", cause)
-		require.ErrorIs(t, err, cause)
-		require.EqualError(t, err, "failed to download Redactor input from rules.example.org: "+tc.want)
+		require.ErrorContains(t, err, "rules.example.com")
+		require.NotContains(t, err.Error(), "private")
+		require.NotContains(t, err.Error(), "password")
+		require.NotContains(t, err.Error(), "secret")
 	}
 }
 

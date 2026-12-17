@@ -541,9 +541,7 @@ func TestLoadLegacyRedactorWithUnrelatedResources(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	const manifest = `apiVersion: troubleshoot.replicated.com/v1beta2
 kind: Redactor
-spec:
-  extra: ignored
-  redactors: [{removals: {values: [customer]}}]
+spec: {extra: ignored, redactors: [{removals: {values: [customer]}}]}
 ---
 apiVersion: other.example/v1
 kind: Redactor
@@ -551,22 +549,11 @@ spec: {unrelated: true}
 ---
 apiVersion: troubleshoot.sh/v1beta2
 kind: SupportBundle
-spec:
-  hostCollectors: [{hostOS: {}}]
----
-apiVersion: v1
-kind: ConfigMap
-data:
-  preflight.yaml: "['network', 'storage']"
+spec: {hostCollectors: [{hostOS: {}}]}
 ---
 apiVersion: troubleshoot.sh/v1beta3
 kind: Preflight
-spec:
-  collectors:
-    - postgres:
-        uri:
-          valueFrom:
-            secretKeyRef: {name: db, key: uri}
+spec: {collectors: [{postgres: {uri: {valueFrom: {secretKeyRef: {name: db, key: uri}}}}}]}
 `
 	path := testutils.ServeFromFilePath(t, manifest)
 	_, r, err := loadSpecs(t.Context(), []string{path}, testclient.NewSimpleClientset())
@@ -590,12 +577,7 @@ func TestLoadSpecsRejectsInvalidRedactors(t *testing.T) {
 	}))
 	defer srv.Close()
 	for _, tc := range []struct{ name, spec, rules string }{
-		{"scalar exclusion", bundle, header + "  builtinRedactors: {excludeFiles: '*.log'}\n  redactors: [{removals: {values: [sensitive]}}]"},
-		{"malformed custom rule", bundle, invalid},
-		{"malformed YAML", bundle, exclusion + "---\n" + header + "  redactors: [sensitive"},
-		{"truncated custom rule", bundle, exclusion + "---\nspec:\n  redactors: [sensitive"},
-		{"missing kind", bundle, exclusion + "---\napiVersion: troubleshoot.sh/v1beta2\nspec: {redactors: []}"},
-		{"empty source", bundle, "\n"},
+		{"explicit file", bundle, testutils.ServeFromFilePath(t, invalid)},
 		{"embedded", bundle + "---\n" + invalid, ""},
 		{"explicit URL", bundle, srv.URL},
 		{"upstream", bundle + "spec:\n  uri: " + srv.URL, ""},
@@ -604,9 +586,6 @@ func TestLoadSpecsRejectsInvalidRedactors(t *testing.T) {
 			viper.Reset()
 			t.Cleanup(viper.Reset)
 			if tc.rules != "" {
-				if tc.rules != srv.URL {
-					tc.rules = testutils.ServeFromFilePath(t, tc.rules)
-				}
 				viper.Set("redactors", []string{tc.rules})
 			}
 			_, _, err := loadSpecs(t.Context(), []string{testutils.ServeFromFilePath(t, tc.spec)}, testclient.NewSimpleClientset())

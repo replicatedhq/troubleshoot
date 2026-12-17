@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -126,7 +127,7 @@ func ParseSupportBundleFromDoc(doc []byte) (*troubleshootv1beta2.SupportBundle, 
 // GetRedactorFromURI parses a redactor from a URI into a Redactor object
 // We will deprecate this in favour of use loader.LoadSpecs once the new API is stable
 func GetRedactorFromURI(redactorURI string) (*troubleshootv1beta2.Redactor, error) {
-	return loadBundleRedactors(nil, []string{redactorURI}, nil)
+	return loadBundleRedactors("", nil, []string{redactorURI}, nil)
 }
 
 // GetRedactorsFromURIs returns only custom rules. Use GetRedactorSpecFromURIs
@@ -144,43 +145,49 @@ func GetRedactorsFromURIs(redactorURIs []string) ([]*troubleshootv1beta2.Redact,
 
 // GetRedactorSpecFromURIs combines redaction rules in URI order.
 func GetRedactorSpecFromURIs(redactorURIs []string) (troubleshootv1beta2.RedactorSpec, error) {
-	r, err := loadBundleRedactors(nil, redactorURIs, nil)
+	r, err := loadBundleRedactors("", nil, redactorURIs, nil)
 	if r == nil {
 		return troubleshootv1beta2.RedactorSpec{}, err
 	}
 	return r.Spec, nil
 }
 
-// Merge locally supplied documents and URI inputs before upstream rules.
-// File selectors and regexes must see the same content as in the CLI.
-func loadBundleRedactors(docs, uris, upstream []string) (*troubleshootv1beta2.Redactor, error) {
-	kinds, err := loader.LoadRedactors(docs...)
+func isHTTPSource(uri string) bool {
+	u, err := url.Parse(uri)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+// Keep explicit SDK inputs in caller order. As in the CLI, a downloaded
+// bundle's embedded rules go after the last local input.
+func loadBundleRedactors(bundleURI string, docs, uris, upstream []string) (*troubleshootv1beta2.Redactor, error) {
+	embedded, err := loader.LoadRedactors(docs...)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to parse redactor")
+		return nil, err
 	}
+	var sources []*loader.TroubleshootKinds
+	remoteBundle := isHTTPSource(bundleURI)
+	position := 0
 	for i, uri := range uris {
-		// The input number disambiguates signed URLs on the same host
-		// without exposing credentials, paths, or query strings.
-		label := uri
-		remote := strings.Contains(uri, "://") || strings.HasPrefix(uri, "//")
-		if remote {
-			u, err := url.Parse(uri)
-			if err != nil || u.Host == "" {
-				return nil, errors.Errorf("invalid Redactor input %d URL", i+1)
-			}
-			label = u.Host
+		// A Secret's bundle and redactor come from different keys.
+		if uri == bundleURI && !strings.HasPrefix(uri, "secret/") && len(embedded.RedactorsV1Beta2) > 0 {
+			sources = append(sources, embedded)
+			continue
 		}
-		name := fmt.Sprintf("Redactor input %d (%s)", i+1, label)
-		raw, err := LoadRedactorSpec(uri)
+		source, err := loadRedactorInput(uri, i+1)
 		if err != nil {
-			if remote {
-				return nil, errors.Wrapf(internalspecs.RedactorDownloadError(label, err), "input %d", i+1)
-			}
-			return nil, errors.Wrapf(err, "failed to load %s", name)
-		}
-		if err := kinds.AddRedactorSource(name, string(raw)); err != nil {
 			return nil, err
 		}
+		sources = append(sources, source)
+		if remoteBundle && !isHTTPSource(uri) {
+			position = i + 1
+		}
+	}
+	if !slices.Contains(sources, embedded) {
+		sources = slices.Insert(sources, position, embedded)
+	}
+	kinds := loader.NewTroubleshootKinds()
+	for _, source := range sources {
+		kinds.Add(source)
 	}
 	if len(upstream) > 0 {
 		referenced, err := loader.LoadRedactors(upstream...)
@@ -190,6 +197,31 @@ func loadBundleRedactors(docs, uris, upstream []string) (*troubleshootv1beta2.Re
 		kinds.AddUpstreamRedactors(referenced)
 	}
 	return kinds.MergedRedactor()
+}
+
+func loadRedactorInput(uri string, index int) (*loader.TroubleshootKinds, error) {
+	label := uri
+	remote := strings.Contains(uri, "://") || strings.HasPrefix(uri, "//")
+	if remote {
+		u, err := url.Parse(uri)
+		if err != nil || u.Host == "" {
+			return nil, errors.Errorf("invalid Redactor input %d URL", index)
+		}
+		label = u.Host
+	}
+	name := fmt.Sprintf("Redactor input %d (%s)", index, label)
+	raw, err := LoadRedactorSpec(uri)
+	if err != nil {
+		if remote {
+			return nil, errors.Wrapf(internalspecs.RedactorDownloadError(label, err), "input %d", index)
+		}
+		return nil, errors.Wrapf(err, "failed to load %s", name)
+	}
+	source, err := loader.LoadRedactors(string(raw))
+	if err != nil {
+		return nil, errors.Wrap(err, name)
+	}
+	return source, source.RequireRedactor(name)
 }
 
 func LoadSupportBundleSpec(arg string) ([]byte, error) {
@@ -340,7 +372,7 @@ func loadSpecFromURL(arg string) ([]byte, error) {
 // ParseRedactorsFromDocs parses a slice of YAML docs and returns a slice of Redactors
 // We will deprecate this in favour of use loader.LoadSpecs once the new API is stable
 func ParseRedactorsFromDocs(docs []string) ([]*troubleshootv1beta2.Redact, error) {
-	r, err := loadBundleRedactors(docs, nil, nil)
+	r, err := loadBundleRedactors("", docs, nil, nil)
 	if r == nil {
 		return nil, err
 	}
