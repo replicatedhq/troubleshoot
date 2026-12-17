@@ -245,13 +245,17 @@ func analyzeWhenField(actual interface{}, outcomes []*troubleshootv1beta2.Outcom
 		}
 	}
 
+	return clusterResourceFailure(checkName, "Invalid analyzer"), nil
+}
+
+func clusterResourceFailure(title, message string) *AnalyzeResult {
 	return &AnalyzeResult{
-		Title:   checkName,
+		Title:   title,
 		IconKey: "kubernetes_text_analyze",
 		IconURI: "https://troubleshoot.sh/images/analyzer-icons/text-analyze.svg",
 		IsFail:  true,
-		Message: "Invalid analyzer",
-	}, nil
+		Message: message,
+	}
 }
 
 func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.ClusterResource, getFileContents getCollectedFileContents) (*AnalyzeResult, error) {
@@ -266,25 +270,26 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		} else {
 			message = fmt.Sprintf("%s %s in namespace %s does not exist", analyzer.Kind, analyzer.Name, analyzer.Namespace)
 		}
-		return &AnalyzeResult{
-			Title:   a.Title(),
-			IconKey: "kubernetes_text_analyze",
-			IconURI: "https://troubleshoot.sh/images/analyzer-icons/text-analyze.svg",
-			IsFail:  true,
-			Message: message,
-		}, nil
+		return clusterResourceFailure(a.Title(), message), nil
 	}
 
 	actual, err := iutils.GetAtPath(selected, analyzer.YamlPath)
 	if err != nil {
 		klog.Errorf("invalid yaml path: %s for kind: %s: %v", analyzer.YamlPath, analyzer.Kind, err)
-		return &AnalyzeResult{
-			Title:   a.Title(),
-			IconKey: "kubernetes_text_analyze",
-			IconURI: "https://troubleshoot.sh/images/analyzer-icons/text-analyze.svg",
-			IsFail:  true,
-			Message: "YAML path provided is invalid",
-		}, nil
+		return clusterResourceFailure(a.Title(), "YAML path provided is invalid"), nil
+	}
+
+	// Conditional templates can leave blank list items. Preserve the caller's
+	// slice and skip these entries in every comparison mode.
+	blank := func(o *troubleshootv1beta2.Outcome) bool {
+		return o == nil || (o.Fail == nil && o.Warn == nil && o.Pass == nil)
+	}
+	outcomes := analyzer.Outcomes
+	if slices.ContainsFunc(outcomes, blank) {
+		outcomes = slices.DeleteFunc(slices.Clone(outcomes), blank)
+	}
+	if len(outcomes) == 0 {
+		return clusterResourceFailure(a.Title(), "clusterResource requires at least one non-empty outcome"), nil
 	}
 
 	var expected interface{}
@@ -296,16 +301,6 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 	actualYAML, err := yaml.Marshal(actual)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to marshal actual value")
-	}
-
-	// Conditional templates can leave blank list items. Preserve the caller's
-	// slice and skip these entries in every comparison mode.
-	outcomes := analyzer.Outcomes
-	if slices.Contains(outcomes, nil) {
-		outcomes = slices.DeleteFunc(slices.Clone(outcomes), func(o *troubleshootv1beta2.Outcome) bool { return o == nil })
-		if len(outcomes) == 0 {
-			return nil, errors.New("clusterResource requires at least one non-empty outcome")
-		}
 	}
 
 	if analyzer.ExpectedValue != "" {
@@ -343,13 +338,7 @@ func (a *AnalyzeClusterResource) analyzeResource(analyzer *troubleshootv1beta2.C
 		}
 	}
 
-	return &AnalyzeResult{
-		Title:   a.Title(),
-		IconKey: "kubernetes_text_analyze",
-		IconURI: "https://troubleshoot.sh/images/analyzer-icons/text-analyze.svg",
-		IsFail:  true,
-		Message: "Invalid analyzer",
-	}, nil
+	return clusterResourceFailure(a.Title(), "Invalid analyzer"), nil
 }
 
 func analyzeValue(expected interface{}, actual interface{}, outcomes []*troubleshootv1beta2.Outcome, checkName string) (*AnalyzeResult, error) {
@@ -412,11 +401,5 @@ func analyzeValue(expected interface{}, actual interface{}, outcomes []*troubles
 		}
 	}
 
-	return &AnalyzeResult{
-		Title:   checkName,
-		IconKey: "kubernetes_text_analyze",
-		IconURI: "https://troubleshoot.sh/images/analyzer-icons/text-analyze.svg",
-		IsFail:  true,
-		Message: "Invalid analyzer",
-	}, nil
+	return clusterResourceFailure(checkName, "Invalid analyzer"), nil
 }

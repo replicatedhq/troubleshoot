@@ -592,14 +592,37 @@ spec:
 }
 
 func TestClusterResourceOnlyBlankOutcomes(t *testing.T) {
-	a := &AnalyzeClusterResource{analyzer: &troubleshootv1beta2.ClusterResource{
-		Kind: "Node", ClusterScoped: true, Name: "worker", YamlPath: "metadata.name",
-		Outcomes: []*troubleshootv1beta2.Outcome{nil},
-	}}
-	_, err := a.Analyze(func(string) ([]byte, error) {
-		return []byte(`{"items":[{"metadata":{"name":"worker"}}]}`), nil
-	}, nil)
-	require.ErrorContains(t, err, "at least one non-empty outcome")
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "version.yaml"), []byte("version: v1"), 0600))
+	resources := filepath.Join(dir, "cluster-resources")
+	require.NoError(t, os.Mkdir(resources, 0700))
+	data := []byte(`{"items":[{"metadata":{"name":"worker"},"value":1}]}`)
+	require.NoError(t, os.WriteFile(filepath.Join(resources, "priorityclasses.json"), data, 0600))
+
+	for _, outcomes := range []string{"[null]", "[null, {}, null]", "[]"} {
+		t.Run(outcomes, func(t *testing.T) {
+			specs, _, err := parseAnalyzers(`apiVersion: troubleshoot.sh/v1beta2
+kind: Analyzer
+spec:
+  analyzers:
+    - clusterResource:
+        checkName: worker priority
+        kind: PriorityClass
+        name: worker
+        yamlPath: value
+        strict: true
+        outcomes: ` + outcomes)
+			require.NoError(t, err)
+			// AnalyzeLocal skips analyzer errors, so the CLI needs a failed result.
+			results, err := AnalyzeLocal(t.Context(), dir, specs, nil)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			require.True(t, results[0].IsFail)
+			require.True(t, results[0].Strict)
+			require.Equal(t, "worker priority", results[0].Title)
+			require.Contains(t, results[0].Message, "at least one non-empty outcome")
+		})
+	}
 }
 
 func TestClusterResourceQuantityOutcomes(t *testing.T) {
