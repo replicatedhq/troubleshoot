@@ -20,6 +20,14 @@ func TestClusterResourcePartialYAML(t *testing.T) {
 
 	require.NoError(t, yamlv2.Unmarshal([]byte("kind: ClusterRole"), &resource))
 	require.True(t, resource.ClusterScoped)
+
+	require.NoError(t, yamlv2.Unmarshal([]byte("kind: Deployment"), &resource))
+	require.False(t, resource.ClusterScoped)
+
+	require.NoError(t, yamlv2.UnmarshalStrict([]byte("kind: Deployment\nclusterScoped: true"), &resource))
+	require.True(t, resource.ClusterScoped)
+	require.NoError(t, yamlv2.Unmarshal([]byte("name: renamed"), &resource))
+	require.True(t, resource.ClusterScoped)
 }
 
 func TestClusterResourceDecodeOptions(t *testing.T) {

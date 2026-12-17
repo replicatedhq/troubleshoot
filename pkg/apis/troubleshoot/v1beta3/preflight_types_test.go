@@ -85,3 +85,24 @@ func TestPreflightListPartialYAML(t *testing.T) {
 	require.Len(t, list.Items[0].Spec.Analyzers, 1)
 	require.NotNil(t, list.Items[0].Spec.Analyzers[0].ClusterVersion)
 }
+
+func TestPreflightClusterResourceScopeOnReuse(t *testing.T) {
+	var spec Preflight
+	for _, tc := range []struct {
+		fields string
+		scope  bool
+	}{
+		{"kind: Node", true},
+		{"kind: Deployment", false},
+		{"kind: Deployment, clusterScoped: true", true},
+		{"name: renamed", true},
+		{"kind: Deployment, clusterScoped: null", false},
+		{"kind: Node, clusterScoped: false", false},
+		{"kind: Node", true},
+	} {
+		doc := "spec: {analyzers: [{clusterResource: {" + tc.fields + "}}]}"
+		require.NoError(t, yamlv2.Unmarshal([]byte(doc), &spec))
+		require.Len(t, spec.Spec.Analyzers, 1)
+		require.Equal(t, tc.scope, spec.Spec.Analyzers[0].ClusterResource.ClusterScoped, tc.fields)
+	}
+}

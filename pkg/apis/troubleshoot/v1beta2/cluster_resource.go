@@ -10,8 +10,9 @@ import (
 
 // DefaultClusterResourceScopes applies the defaults for a decoded spec before
 // any analyzers are filtered or reordered. Keep the standard JSON decoder in
-// charge of field validation and YAML scalar conversions. Only reread the scope
-// fields when the public bool cannot distinguish an omitted value from false.
+// charge of field validation and YAML scalar conversions. When the decoded bool
+// differs from the kind's default, it can be an explicit override or a value
+// retained from a previous decode into the same object.
 func DefaultClusterResourceScopes(doc []byte, analyzers []*Analyze) error {
 	var raw struct {
 		Spec struct {
@@ -28,7 +29,8 @@ func DefaultClusterResourceScopes(doc []byte, analyzers []*Analyze) error {
 			continue
 		}
 		r := a.ClusterResource
-		if r.ClusterScoped || !clusterresources.IsClusterScoped(r.Kind) {
+		inferred := clusterresources.IsClusterScoped(r.Kind)
+		if r.ClusterScoped == inferred {
 			continue
 		}
 		if raw.Spec.Analyzers == nil {
@@ -52,7 +54,7 @@ func DefaultClusterResourceScopes(doc []byte, analyzers []*Analyze) error {
 		}
 		fields := raw.Spec.Analyzers[i].ClusterResource
 		if fields.Kind != "" && fields.ClusterScoped == nil {
-			r.ClusterScoped = true
+			r.ClusterScoped = inferred
 		}
 	}
 	return nil
@@ -65,13 +67,16 @@ func (r *ClusterResource) UnmarshalYAML(unmarshal func(any) error) error {
 	if err := unmarshal(&value); err != nil {
 		return err
 	}
-	if !value.ClusterScoped && clusterresources.IsClusterScoped(value.Kind) {
+	inferred := clusterresources.IsClusterScoped(value.Kind)
+	if value.ClusterScoped != inferred {
 		var fields map[string]any
 		if err := unmarshal(&fields); err != nil {
 			return err
 		}
 		// A name-only update must not infer scope from a previously decoded kind.
-		value.ClusterScoped = fields["kind"] != nil && fields["clusterScoped"] == nil
+		if fields["kind"] != nil && fields["clusterScoped"] == nil {
+			value.ClusterScoped = inferred
+		}
 	}
 	*r = ClusterResource(value)
 	return nil
