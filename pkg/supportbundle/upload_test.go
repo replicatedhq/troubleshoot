@@ -52,9 +52,10 @@ func TestUploadRejectsOverwrittenLicense(t *testing.T) {
 
 	previous := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = previous })
+	var requests []*http.Request
 	http.DefaultTransport = uploadTransport(func(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
-		t.Errorf("unexpected upload to %s", req.URL.Host)
+		requests = append(requests, req)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})
 	for _, id := range []string{"", "bundle-id"} {
@@ -63,6 +64,14 @@ func TestUploadRejectsOverwrittenLicense(t *testing.T) {
 	}
 	// Using a fallback slug must still verify the original collection.
 	require.ErrorContains(t, response.Upload("other-id", "", ""), "--upload-domain")
+	require.Empty(t, requests)
+
+	// A manual upload with a different ID must ignore the overwritten endpoint.
+	require.NoError(t, UploadBundleAutoDetect(bundle, "other-id", "", ""))
+	require.Len(t, requests, 1)
+	require.Equal(t, http.MethodPost, requests[0].Method)
+	require.Equal(t, "https://replicated.app/supportbundle/upload/my-app", requests[0].URL.String())
+	require.Equal(t, "other-id", requests[0].Header.Get("Authorization"))
 }
 
 func TestUploadDoesNotReuseVerificationForAnotherBundle(t *testing.T) {
