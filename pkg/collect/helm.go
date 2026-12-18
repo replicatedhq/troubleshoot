@@ -11,7 +11,9 @@ import (
 	"github.com/pkg/errors"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/k8sutil"
-	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v4/pkg/action"
+	"helm.sh/helm/v4/pkg/release"
+	rspb "helm.sh/helm/v4/pkg/release/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/discovery"
@@ -131,12 +133,25 @@ func (c *CollectHelm) Collect(progressChan chan<- interface{}) (CollectorResult,
 	return output, nil
 }
 
+// releaserToRelease converts the release.Releaser interface returned by helm
+// actions into the concrete v1 release type the storage drivers return.
+func releaserToRelease(rel release.Releaser) (*rspb.Release, error) {
+	switch r := rel.(type) {
+	case rspb.Release:
+		return &r, nil
+	case *rspb.Release:
+		return r, nil
+	default:
+		return nil, fmt.Errorf("unsupported helm release type: %T", rel)
+	}
+}
+
 func helmReleaseHistoryCollector(config *rest.Config, releaseName string, namespace string, collectValues bool) ([]ReleaseInfo, []error) {
 	var results []ReleaseInfo
 	error_list := []error{}
 
 	actionConfig := new(action.Configuration)
-	if err := actionConfig.Init(configGetter{config}, namespace, "", klog.V(2).Infof); err != nil {
+	if err := actionConfig.Init(configGetter{config}, namespace, ""); err != nil {
 		return nil, []error{err}
 	}
 
@@ -147,16 +162,20 @@ func helmReleaseHistoryCollector(config *rest.Config, releaseName string, namesp
 		if err != nil {
 			return nil, []error{err}
 		}
-		versionInfo, err := getVersionInfo(actionConfig, r.Name, r.Namespace, collectValues)
+		rel, err := releaserToRelease(r)
+		if err != nil {
+			return nil, []error{err}
+		}
+		versionInfo, err := getVersionInfo(actionConfig, rel.Name, rel.Namespace, collectValues)
 		if err != nil {
 			return nil, []error{err}
 		}
 		results = append(results, ReleaseInfo{
-			ReleaseName:  r.Name,
-			Chart:        r.Chart.Metadata.Name,
-			ChartVersion: r.Chart.Metadata.Version,
-			AppVersion:   r.Chart.Metadata.AppVersion,
-			Namespace:    r.Namespace,
+			ReleaseName:  rel.Name,
+			Chart:        rel.Chart.Metadata.Name,
+			ChartVersion: rel.Chart.Metadata.Version,
+			AppVersion:   rel.Chart.Metadata.AppVersion,
+			Namespace:    rel.Namespace,
 			VersionInfo:  versionInfo,
 		})
 		return results, nil
@@ -172,16 +191,21 @@ func helmReleaseHistoryCollector(config *rest.Config, releaseName string, namesp
 	}
 
 	for _, r := range releases {
-		versionInfo, err := getVersionInfo(actionConfig, r.Name, r.Namespace, collectValues)
+		rel, err := releaserToRelease(r)
+		if err != nil {
+			error_list = append(error_list, err)
+			continue
+		}
+		versionInfo, err := getVersionInfo(actionConfig, rel.Name, rel.Namespace, collectValues)
 		if err != nil {
 			error_list = append(error_list, err)
 		}
 		results = append(results, ReleaseInfo{
-			ReleaseName:  r.Name,
-			Chart:        r.Chart.Metadata.Name,
-			ChartVersion: r.Chart.Metadata.Version,
-			AppVersion:   r.Chart.Metadata.AppVersion,
-			Namespace:    r.Namespace,
+			ReleaseName:  rel.Name,
+			Chart:        rel.Chart.Metadata.Name,
+			ChartVersion: rel.Chart.Metadata.Version,
+			AppVersion:   rel.Chart.Metadata.AppVersion,
+			Namespace:    rel.Namespace,
 			VersionInfo:  versionInfo,
 		})
 	}
@@ -201,20 +225,24 @@ func getVersionInfo(actionConfig *action.Configuration, releaseName, namespace s
 		return nil, err
 	}
 
-	for _, release := range history {
+	for _, r := range history {
+		rel, err := releaserToRelease(r)
+		if err != nil {
+			return nil, err
+		}
 		values := map[string]interface{}{}
 		if collectValues {
-			values, err = getHelmValues(releaseName, namespace, release.Version)
+			values, err = getHelmValues(releaseName, namespace, rel.Version)
 			if err != nil {
 				error_list = append(error_list, err)
 			}
 		}
 
 		versionCollect = append(versionCollect, VersionInfo{
-			Revision:  strconv.Itoa(release.Version),
-			Date:      release.Info.LastDeployed.String(),
-			Status:    release.Info.Status.String(),
-			IsPending: release.Info.Status.IsPending(),
+			Revision:  strconv.Itoa(rel.Version),
+			Date:      rel.Info.LastDeployed.String(),
+			Status:    rel.Info.Status.String(),
+			IsPending: rel.Info.Status.IsPending(),
 			Values:    values,
 		})
 	}
@@ -240,7 +268,7 @@ func helmReleaseInfoByNamespaces(releaseInfo []ReleaseInfo) map[string][]Release
 
 func getHelmValues(releaseName, namespace string, revision int) (map[string]interface{}, error) {
 	actionConfig := new(action.Configuration)
-	if err := actionConfig.Init(nil, namespace, "", klog.V(2).Infof); err != nil {
+	if err := actionConfig.Init(nil, namespace, ""); err != nil {
 		return nil, err
 	}
 	getAction := action.NewGetValues(actionConfig)

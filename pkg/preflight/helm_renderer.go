@@ -4,16 +4,17 @@ import (
 	"fmt"
 	"sort"
 
-	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/chartutil"
-	"helm.sh/helm/v3/pkg/engine"
+	"helm.sh/helm/v4/pkg/chart/common"
+	"helm.sh/helm/v4/pkg/chart/common/util"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
+	"helm.sh/helm/v4/pkg/engine"
 )
 
 // keepHelmImports ensures Helm modules are retained by the linker until we wire them in.
 var _ any = func() any {
 	_ = engine.Engine{}
 	_ = chart.Chart{}
-	_ = chartutil.Values{}
+	_ = common.Values{}
 	return nil
 }()
 
@@ -26,7 +27,7 @@ func RenderWithHelmTemplate(templateContent string, values map[string]interface{
 			APIVersion: chart.APIVersionV2,
 			Type:       "application",
 		},
-		Templates: []*chart.File{
+		Templates: []*common.File{
 			{
 				Name: "templates/preflight.yaml",
 				Data: []byte(templateContent),
@@ -34,16 +35,16 @@ func RenderWithHelmTemplate(templateContent string, values map[string]interface{
 		},
 	}
 
-	releaseOpts := chartutil.ReleaseOptions{
+	releaseOpts := common.ReleaseOptions{
 		Name:      "preflight",
 		Namespace: "default",
 		IsInstall: true,
 		IsUpgrade: false,
 		Revision:  1,
 	}
-	caps := chartutil.DefaultCapabilities
+	caps := common.DefaultCapabilities
 
-	renderVals, err := chartutil.ToRenderValues(ch, chartutil.Values(values), releaseOpts, caps)
+	renderVals, err := util.ToRenderValues(ch, common.Values(values), releaseOpts, caps)
 	if err != nil {
 		return "", fmt.Errorf("build render values: %w", err)
 	}
