@@ -1,0 +1,21 @@
+cmd/troubleshoot/cli/upload.go
+  s_7baa657f8517a9::t_c55dfc8bc8525d 12-15,21-22,25-27
+cmd/troubleshoot/cli/root.go
+  s_7baa657f8517a9::t_c55dfc8bc8525d 143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "58a05b3e8d987decbf05af856867dc04d4df6a19",
+  "prompts": {},
+  "sessions": {
+    "s_7baa657f8517a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28a5f-b0c4-74c1-b53a-db4a5d4a6525",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
