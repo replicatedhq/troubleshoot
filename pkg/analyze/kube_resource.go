@@ -182,22 +182,7 @@ func compareWhentoResource(when string, actual any) (bool, error) {
 		return false, fmt.Errorf("expected an integer or a quantity, got %T", actual)
 	}
 
-	switch op {
-	case Equal:
-		return order == 0, nil
-	case NotEqual:
-		return order != 0, nil
-	case LessThan:
-		return order < 0, nil
-	case LessThanOrEqual:
-		return order <= 0, nil
-	case GreaterThan:
-		return order > 0, nil
-	case GreaterThanOrEqual:
-		return order >= 0, nil
-	default:
-		return false, fmt.Errorf("unsupported comparison operator %q", parts[1])
-	}
+	return op.matches(order)
 }
 
 func analyzeWhenField(actual interface{}, outcomes []*troubleshootv1beta2.Outcome, checkName string) (*AnalyzeResult, error) {

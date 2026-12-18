@@ -2,13 +2,20 @@ package analyzer
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
+	"github.com/replicatedhq/troubleshoot/pkg/collect"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/rest/fake"
 	"k8s.io/klog/v2"
 )
 
@@ -469,8 +476,79 @@ func Test_analyzeResource(t *testing.T) {
 	}
 }
 
+// Stub only the Kubernetes API. The real collector selects the resource
+// versions, serializes the typed responses and chooses the bundle paths.
+func collectClusterResourceFixtures(t *testing.T) collect.CollectorResult {
+	t.Helper()
+	var groups metav1.APIGroupList
+	responses := map[string]any{
+		"/api":                    metav1.APIVersions{Versions: []string{"v1"}},
+		"/api/v1":                 metav1.APIResourceList{GroupVersion: "v1"},
+		"/api/v1/namespaces/team": metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "team"}},
+	}
+	for group, kinds := range map[string][]string{
+		"apiextensions.k8s.io": {"CustomResourceDefinition"},
+		"batch":                {"CronJob"},
+		"networking.k8s.io":    {"Ingress", "IngressClass"},
+		"policy":               {"PodDisruptionBudget"},
+		"scheduling.k8s.io":    {"PriorityClass"},
+		"storage.k8s.io":       {"StorageClass"},
+	} {
+		version := metav1.GroupVersionForDiscovery{GroupVersion: group + "/v1", Version: "v1"}
+		groups.Groups = append(groups.Groups, metav1.APIGroup{
+			Name: group, Versions: []metav1.GroupVersionForDiscovery{version}, PreferredVersion: version,
+		})
+		resources := metav1.APIResourceList{GroupVersion: version.GroupVersion}
+		for _, kind := range kinds {
+			resources.APIResources = append(resources.APIResources, metav1.APIResource{Kind: kind})
+		}
+		responses["/apis/"+version.GroupVersion] = resources
+	}
+	responses["/apis"] = groups
+	responses["/apis/apiextensions.k8s.io/v1/customresourcedefinitions"] = json.RawMessage(`{"items":[{
+		"kind":"CustomResourceDefinition","metadata":{"name":"team"},
+		"spec":{"group":"example.com","names":{"plural":"widgets"},"versions":[{"name":"v1"}]}
+	}]}`)
+	responses["/apis/example.com/v1/widgets"] = json.RawMessage(`{"apiVersion":"example.com/v1","kind":"WidgetList","items":[]}`)
+	client := fake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
+		body, ok := responses[req.URL.Path]
+		if !ok {
+			body = json.RawMessage(`{"items":[{"metadata":{"name":"other"}},{"metadata":{"name":"team"}}]}`)
+		}
+		data, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(bytes.NewReader(data)),
+		}, nil
+	})
+	collector := collect.CollectClusterResources{
+		Collector: &troubleshootv1beta2.ClusterResources{}, Namespace: "team",
+		ClientConfig: &rest.Config{Host: "https://cluster.test", Transport: client.Transport, QPS: -1},
+	}
+	bundle, err := collector.Collect(nil)
+	require.NoError(t, err)
+	return bundle
+}
+
 func TestClusterResourceKinds(t *testing.T) {
+	bundle := collectClusterResourceFixtures(t)
+	tested := map[string]bool{}
 	for _, tc := range []struct{ kind, location string }{
+		{"ConfigMap", "configmaps/team.json"},
+		{"DaemonSet", "daemonsets/team.json"},
+		{"Deployment", "deployments/team.json"},
+		{"Ingress", "ingress/team.json"},
+		{"Job", "jobs/team.json"},
+		{"NetworkPolicy", "network-policy/team.json"},
+		{"PersistentVolumeClaim", "pvcs/team.json"},
+		{"Pod", "pods/team.json"},
+		{"ReplicaSet", "replicasets/team.json"},
+		{"ResourceQuota", "resource-quota/team.json"},
+		{"Service", "services/team.json"},
+		{"StatefulSet", "statefulsets/team.json"},
 		{"CronJob", "cronjobs/team.json"},
 		{"Event", "events/team.json"},
 		{"LimitRange", "limitranges/team.json"},
@@ -498,6 +576,13 @@ func TestClusterResourceKinds(t *testing.T) {
 		{"MutatingWebhookConfiguration", "mutating-webhook-configurations.json"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
+			kind := tc.kind
+			switch kind {
+			case "PV":
+				kind = "PersistentVolume"
+			case "PVC":
+				kind = "PersistentVolumeClaim"
+			}
 			specs, _, err := parseAnalyzers(`apiVersion: troubleshoot.sh/v1beta2
 kind: Analyzer
 spec:
@@ -505,9 +590,9 @@ spec:
     - clusterResource:
         kind: ` + tc.kind + `
         namespace: team
-        name: example
-        yamlPath: metadata.name
-        expectedValue: example
+        name: team
+        yamlPath: kind
+        expectedValue: ` + kind + `
         outcomes:
           - pass: {message: found}
 `)
@@ -515,12 +600,23 @@ spec:
 			require.Len(t, specs, 1)
 			results, err := Analyze(t.Context(), specs[0], func(path string) ([]byte, error) {
 				require.Equal(t, "cluster-resources/"+tc.location, path)
-				return []byte(`{"items":[{"metadata":{"name":"other"}},{"metadata":{"name":"example"}}]}`), nil
+				require.Contains(t, bundle, path)
+				tested[path] = true
+				return bundle[path], nil
 			}, nil)
 			require.NoError(t, err)
 			require.Len(t, results, 1)
 			require.True(t, results[0].IsPass, results[0].Message)
 		})
+	}
+	// Catch new collector lists that have no corresponding analyzer case.
+	for path, data := range bundle {
+		var list struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if json.Unmarshal(data, &list) == nil && len(list.Items) > 0 {
+			require.True(t, tested[path], "uncovered resource list %s", path)
+		}
 	}
 }
 
@@ -837,6 +933,7 @@ func TestClusterResourceRegexGroupDiagnostics(t *testing.T) {
 		{"syntax", "(?P<value>", "", "", "missing closing )"},
 		{"condition", "(?P<value>.+)", "value", "", "unable to parse regex conditional"},
 		{"operator", "(?P<value>.+)", "value > other", "", `unexpected operator ">"`},
+		{"numeric capture", "(?P<value>.+)", "value < 2", "", `capture "value" is not an integer`},
 		{"template", "(?P<value>.+)", "", "{{ fail .value }}", "template"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

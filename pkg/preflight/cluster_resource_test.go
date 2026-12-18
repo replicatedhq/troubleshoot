@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/replicatedhq/troubleshoot/pkg/constants"
@@ -10,6 +11,64 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+func TestClusterResourceRegexGroupConditions(t *testing.T) {
+	const spec = `apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+spec:
+  analyzers:
+    - clusterResource:
+        kind: Deployment
+        name: web
+        strict: true
+        yamlPath: spec.replicas
+        regexGroups: '%s'
+        outcomes:
+          - fail: {when: "%s", message: rejected}
+`
+	const digits = "(?P<count>[0-9]+)"
+	for _, tc := range []struct {
+		pattern, when, message string
+		exitCode               int
+	}{
+		{digits, "count < 2", "rejected", constants.EXIT_CODE_FAIL},
+		{digits, "count > 2", "", 0},
+		{digits, "count != 2", "rejected", constants.EXIT_CODE_FAIL},
+		{digits, "count != 1", "", 0},
+		{digits, "count ?? 2", "unknown operator", constants.EXIT_CODE_FAIL},
+		{digits, "count < 9223372036854775808", "out of range", constants.EXIT_CODE_FAIL},
+		{digits, "typo < 2", "unknown capture", constants.EXIT_CODE_FAIL},
+		{"(?P<count>never)", "typo < 2", "unknown capture", constants.EXIT_CODE_FAIL},
+		{"(?P<count>never)", "count ?? 2", "unknown operator", constants.EXIT_CODE_FAIL},
+		{"(?P<count>never)", "count < 2", "", 0},
+		{"(?P<count>2)?1", "count < 2", "", 0},
+	} {
+		t.Run(tc.pattern+"/"+tc.when, func(t *testing.T) {
+			loaded, err := loader.LoadSpecs(t.Context(), loader.LoadOptions{
+				Strict: true, PreflightsOnly: true, RawSpec: fmt.Sprintf(spec, tc.pattern, tc.when),
+			})
+			require.NoError(t, err)
+			collected := ClusterCollectResult{
+				Context: t.Context(),
+				Spec:    loaded.PreflightDocuments[0].V1Beta2,
+				AllCollectedData: map[string][]byte{
+					"cluster-resources/deployments/default.json": []byte(`{"items":[{"metadata":{"name":"web"},"spec":{"replicas":1}}]}`),
+				},
+			}
+			results := collected.Analyze()
+			require.Len(t, results, 1)
+			require.True(t, results[0].Strict)
+			require.Equal(t, tc.exitCode, checkOutcomesToExitCode(results))
+			require.Equal(t, tc.exitCode == 0, results[0].IsPass)
+			require.Equal(t, tc.exitCode == constants.EXIT_CODE_FAIL, results[0].IsFail)
+			if tc.message == "" {
+				require.Empty(t, results[0].Message)
+			} else {
+				require.Contains(t, results[0].Message, tc.message)
+			}
+		})
+	}
+}
 
 func TestClusterResourceOptionalDeploymentField(t *testing.T) {
 	const spec = `apiVersion: troubleshoot.sh/v1beta2
