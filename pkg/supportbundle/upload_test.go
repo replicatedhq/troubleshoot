@@ -1,11 +1,17 @@
 package supportbundle
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/replicatedhq/troubleshoot/internal/clusterresources"
+	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
+	"github.com/replicatedhq/troubleshoot/pkg/collect"
 	"github.com/stretchr/testify/require"
 )
 
@@ -13,6 +19,74 @@ type uploadTransport func(*http.Request) (*http.Response, error)
 
 func (f uploadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func useEmptyUploadCache(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("LocalAppData", home)
+}
+
+func TestUploadRejectsOverwrittenLicense(t *testing.T) {
+	useEmptyUploadCache(t)
+	const original = `{"licenseID":"bundle-id","appSlug":"my-app","endpoint":"https://updates.example.com"}`
+	var verified clusterresources.License
+	require.NoError(t, json.Unmarshal([]byte(original), &verified))
+	dir := t.TempDir()
+	require.NoError(t, collect.NewResult().SaveResult(dir, "cluster-resources/license.json", strings.NewReader(original)))
+	data := collect.CollectData{
+		BundlePath: dir,
+		Collector: &troubleshootv1beta2.Data{
+			Name: "cluster-resources/license.json",
+			Data: strings.Replace(original, "updates.example.com", "other.example.com", 1),
+		},
+	}
+	result, err := data.Collect(nil)
+	require.NoError(t, err)
+	bundle := filepath.Join(t.TempDir(), "bundle.tar.gz")
+	response := SupportBundleResponse{ArchivePath: bundle}
+	require.NoError(t, response.archive(result, dir, verified, true))
+	require.True(t, response.uploadProof.cached())
+
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	http.DefaultTransport = uploadTransport(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		t.Errorf("unexpected upload to %s", req.URL.Host)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	for _, id := range []string{"", "bundle-id"} {
+		require.ErrorContains(t, response.Upload(id, "", ""), "--upload-domain")
+		require.ErrorContains(t, UploadBundleAutoDetect(bundle, id, "", ""), "--upload-domain")
+	}
+}
+
+func TestUploadDoesNotReuseVerificationForAnotherBundle(t *testing.T) {
+	useEmptyUploadCache(t)
+	license := clusterresources.License{LicenseID: "bundle-id", AppSlug: "my-app", Endpoint: "https://updates.example.com"}
+	raw, err := json.Marshal(license)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	result := collect.NewResult()
+	require.NoError(t, result.SaveResult(dir, "cluster-resources/license.json", strings.NewReader(string(raw))))
+	response := SupportBundleResponse{ArchivePath: filepath.Join(t.TempDir(), "bundle.tar.gz")}
+	require.NoError(t, response.archive(result, dir, license, true))
+	require.True(t, response.uploadProof.cached())
+
+	// Repack the same metadata with a different payload at the original path.
+	require.NoError(t, result.SaveResult(dir, "extra.txt", strings.NewReader("changed")))
+	require.NoError(t, result.ArchiveBundle(dir, response.ArchivePath))
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	http.DefaultTransport = uploadTransport(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		t.Errorf("unexpected upload to %s", req.URL.Host)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	require.ErrorContains(t, response.Upload("", "", ""), "--upload-domain")
+	require.ErrorContains(t, UploadBundleAutoDetect(response.ArchivePath, "", "", ""), "--upload-domain")
 }
 
 func TestUploadBundleAutoDetect(t *testing.T) {
@@ -25,17 +99,29 @@ func TestUploadBundleAutoDetect(t *testing.T) {
 		name, metadata, licenseID, appSlug, override string
 		wantDomain, wantID, wantSlug, wantErr        string
 		status                                       int
+		verified, auto                               bool
 	}{
 		{
-			name: "license endpoint", metadata: vendor,
+			name: "saved bundle with local fingerprint", metadata: vendor, verified: true,
 			wantDomain: "updates.example.com:8443", wantID: "bundle-id", wantSlug: "my-app",
+		},
+		{
+			name: "auto-upload without cache", metadata: vendor, verified: true, auto: true,
+			wantDomain: "updates.example.com:8443", wantID: "bundle-id", wantSlug: "my-app",
+		},
+		{name: "unsigned metadata", metadata: vendor, wantErr: "--upload-domain"},
+		{name: "matching ID does not authorize the host", metadata: vendor, licenseID: "bundle-id", wantErr: "--upload-domain"},
+		{name: "auto-upload without verified license", metadata: vendor, auto: true, wantErr: "--upload-domain"},
+		{
+			name: "explicit trusted host without cache", metadata: vendor, override: "allowed.example.com",
+			wantDomain: "allowed.example.com", wantID: "bundle-id", wantSlug: "my-app",
 		},
 		{
 			name: "flag overrides license", metadata: vendor, override: "replicated.app",
 			wantDomain: "replicated.app", wantID: "bundle-id", wantSlug: "my-app",
 		},
 		{
-			name: "no retry on another host", metadata: vendor, status: http.StatusServiceUnavailable,
+			name: "no retry on another host", metadata: vendor, status: http.StatusServiceUnavailable, verified: true, auto: true,
 			wantDomain: "updates.example.com:8443", wantID: "bundle-id", wantSlug: "my-app", wantErr: "--upload-domain",
 		},
 		{
@@ -47,11 +133,15 @@ func TestUploadBundleAutoDetect(t *testing.T) {
 			wantDomain: "replicated.app", wantID: "bundle-id", wantSlug: "my-app",
 		},
 		{
+			name: "default service needs no cache", metadata: `{"licenseID":"bundle-id","appSlug":"my-app","endpoint":"https://replicated.app"}`,
+			wantDomain: "replicated.app", wantID: "bundle-id", wantSlug: "my-app",
+		},
+		{
 			name: "different credential ignores archive host", metadata: vendor, licenseID: "other-id",
 			wantDomain: "replicated.app", wantID: "other-id", wantSlug: "my-app",
 		},
 		{
-			name: "matching credential and explicit slug", metadata: vendor, licenseID: "bundle-id", appSlug: "override",
+			name: "matching credential and explicit slug", metadata: vendor, licenseID: "bundle-id", appSlug: "override", verified: true,
 			wantDomain: "updates.example.com:8443", wantID: "bundle-id", wantSlug: "override",
 		},
 		{
@@ -63,9 +153,20 @@ func TestUploadBundleAutoDetect(t *testing.T) {
 		{name: "missing slug", licenseID: "manual-id", wantErr: "--app-slug"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			bundle := makeBundleTarGz(t, []struct{ name, content string }{
-				{"bundle/cluster-resources/license.json", tt.metadata},
-			})
+			useEmptyUploadCache(t)
+			dir := t.TempDir()
+			result := collect.NewResult()
+			require.NoError(t, result.SaveResult(dir, "cluster-resources/license.json", strings.NewReader(tt.metadata)))
+			bundle := filepath.Join(t.TempDir(), "bundle.tar.gz")
+			response := SupportBundleResponse{ArchivePath: bundle}
+			var license clusterresources.License
+			if tt.verified {
+				require.NoError(t, json.Unmarshal([]byte(vendor), &license))
+			}
+			require.NoError(t, response.archive(result, dir, license, true))
+			if tt.auto {
+				useEmptyUploadCache(t)
+			}
 			wantBody, err := os.ReadFile(bundle)
 			require.NoError(t, err)
 			previous := http.DefaultTransport
@@ -88,9 +189,16 @@ func TestUploadBundleAutoDetect(t *testing.T) {
 				return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 			})
 
-			err = UploadBundleAutoDetect(bundle, tt.licenseID, tt.appSlug, tt.override)
+			if tt.auto {
+				err = response.Upload(tt.licenseID, tt.appSlug, tt.override)
+			} else {
+				err = UploadBundleAutoDetect(bundle, tt.licenseID, tt.appSlug, tt.override)
+			}
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
+				if tt.status != 0 {
+					require.ErrorContains(t, err, tt.wantDomain)
+				}
 			} else {
 				require.NoError(t, err)
 			}

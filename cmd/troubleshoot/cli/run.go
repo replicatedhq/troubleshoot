@@ -258,7 +258,7 @@ func runTroubleshoot(v *viper.Viper, args []string) error {
 		appSlug := v.GetString("app-slug")
 		uploadDomain := v.GetString("upload-domain")
 
-		if err := supportbundle.UploadBundleAutoDetect(response.ArchivePath, licenseID, appSlug, uploadDomain); err != nil {
+		if err := response.Upload(licenseID, appSlug, uploadDomain); err != nil {
 			fmt.Fprintf(os.Stderr, "Auto-upload failed: %v\n", err)
 			fmt.Fprintf(os.Stderr, "You can manually upload the bundle using: support-bundle upload %s\n", response.ArchivePath)
 		} else {

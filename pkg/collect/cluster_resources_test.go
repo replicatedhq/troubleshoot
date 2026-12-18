@@ -3,6 +3,7 @@ package collect
 import (
 	"context"
 	"crypto"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -12,7 +13,9 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 
 	kotsv1beta2 "github.com/replicatedhq/kotskinds/apis/kots/v1beta2"
@@ -45,7 +48,26 @@ func init() {
 }
 
 func TestReplicatedLicense(t *testing.T) {
+	// kotskinds uses a process-wide test key. Isolate it and exercise strict
+	// FIPS enforcement, which Go selects at process startup.
+	if os.Getenv("TROUBLESHOOT_LICENSE_TEST") == "" {
+		for _, mode := range []string{"on", "only"} {
+			t.Run(mode, func(t *testing.T) {
+				cmd := exec.Command(os.Args[0], "-test.run=^TestReplicatedLicense$")
+				cmd.Env = append(os.Environ(), "TROUBLESHOOT_LICENSE_TEST="+mode, "GODEBUG=fips140="+mode)
+				output, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s", output)
+			})
+		}
+		return
+	}
+	require.Equal(t, os.Getenv("TROUBLESHOOT_LICENSE_TEST") == "only", fips140.Enforced())
 	signed := signedTestLicense(t)
+	var outer kotscrypto.OuterSignature
+	require.NoError(t, json.Unmarshal(signed.Spec.Signature, &outer))
+	outer.LicenseData = []byte(strings.Replace(string(outer.LicenseData), "updates.example.com", "other.example.com", 1))
+	tampered, err := json.Marshal(outer)
+	require.NoError(t, err)
 	const verified = `{"licenseID":"license-id","appSlug":"my-app","endpoint":"https://updates.example.com"}`
 	const legacy = `{"licenseID":"license-id","appSlug":"my-app"}`
 	for _, tt := range []struct {
@@ -55,6 +77,7 @@ func TestReplicatedLicense(t *testing.T) {
 	}{
 		{"signed", signed.Spec.Endpoint, signed.Spec.Signature, verified},
 		{"modified outer endpoint", "https://other.example.com", signed.Spec.Signature, verified},
+		{"modified signed payload", "https://other.example.com", tampered, legacy},
 		{"invalid signature", signed.Spec.Endpoint, []byte("invalid"), legacy},
 		{"missing endpoint", "", nil, legacy},
 	} {
@@ -71,11 +94,20 @@ func TestReplicatedLicense(t *testing.T) {
 				Data:       map[string][]byte{"config.yaml": config},
 			})
 
-			data, err := replicatedLicense(t.Context(), client, []string{"other", "app"})
+			data, err := json.Marshal(replicatedLicense(t.Context(), client, []string{"other", "app"}))
 			require.NoError(t, err)
 			require.JSONEq(t, tt.want, string(data))
 		})
 	}
+
+	// A decodable v1 key signature is enough to reach the legacy MD5
+	// verifier, which panics before comparing any signature in strict mode.
+	signed.APIVersion = "kots.io/v1beta1"
+	raw, err := json.Marshal(signed)
+	require.NoError(t, err)
+	metadata, err := json.Marshal(bundleLicenseMetadata(raw))
+	require.NoError(t, err)
+	require.JSONEq(t, legacy, string(metadata))
 }
 
 // Sign synthetic license data so the test doesn't need a customer license.
@@ -91,7 +123,7 @@ func signedTestLicense(t *testing.T) kotsv1beta2.License {
 
 	sign := func(data []byte) []byte {
 		sum := sha256.Sum256(data)
-		sig, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, sum[:], nil)
+		sig, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, sum[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
 		require.NoError(t, err)
 		return sig
 	}
@@ -112,6 +144,7 @@ func signedTestLicense(t *testing.T) kotsv1beta2.License {
 		LicenseData: data,
 		InnerSignature: marshal(kotscrypto.InnerSignature{
 			PublicKey:          string(public),
+			KeySignature:       marshal(kotscrypto.KeySignature{Signature: []byte("legacy")}),
 			V2KeySignature:     marshal(kotscrypto.KeySignature{Signature: sign(public)}),
 			V2LicenseSignature: sign(data),
 		}),

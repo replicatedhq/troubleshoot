@@ -3,6 +3,7 @@ package collect
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -104,15 +105,22 @@ EMPTY_NAMESPACE_FOUND:
 }
 
 func (c *CollectClusterResources) Collect(progressChan chan<- interface{}) (CollectorResult, error) {
+	result, _, err := c.CollectWithLicense()
+	return result, err
+}
+
+// CollectWithLicense returns the SDK license metadata separately because
+// subsequent collectors can overwrite cluster-resources/license.json.
+func (c *CollectClusterResources) CollectWithLicense() (CollectorResult, clusterresources.License, error) {
 	klog.V(4).Infof("CollectClusterResources.Collect")
 	client, err := kubernetes.NewForConfig(c.ClientConfig)
 	if err != nil {
-		return nil, err
+		return nil, clusterresources.License{}, err
 	}
 
 	dynamicClient, err := dynamic.NewForConfig(c.ClientConfig)
 	if err != nil {
-		return nil, err
+		return nil, clusterresources.License{}, err
 	}
 
 	ctx := context.Background()
@@ -436,12 +444,16 @@ func (c *CollectClusterResources) Collect(progressChan chan<- interface{}) (Coll
 	output.SaveResult(c.BundlePath, path.Join(constants.CLUSTER_RESOURCES_DIR, fmt.Sprintf("%s-errors.json", constants.CLUSTER_RESOURCES_MUTATING_WEBHOOK_CONFIGURATIONS)), marshalErrors(mutatingWebhookConfigurationsErrors))
 
 	// Replicated License
-	licenseData, licenseErr := replicatedLicense(ctx, client, namespaceNames)
-	if licenseErr == nil {
+	license := replicatedLicense(ctx, client, namespaceNames)
+	if license.LicenseID != "" {
+		licenseData, err := json.Marshal(license)
+		if err != nil {
+			return nil, clusterresources.License{}, fmt.Errorf("failed to marshal license data: %w", err)
+		}
 		output.SaveResult(c.BundlePath, path.Join(constants.CLUSTER_RESOURCES_DIR, constants.CLUSTER_RESOURCES_REPLICATED_LICENSE), bytes.NewBuffer(licenseData))
 	}
 
-	return output, nil
+	return output, license, nil
 }
 
 func getAllNamespaces(ctx context.Context, client *kubernetes.Clientset) ([]byte, *corev1.NamespaceList, []string) {
@@ -2359,7 +2371,7 @@ func storeCustomResource(name string, objects any, m map[string][]byte) error {
 }
 
 // replicatedLicense collects upload metadata from the Replicated SDK's Secret.
-func replicatedLicense(ctx context.Context, client kubernetes.Interface, namespaces []string) ([]byte, error) {
+func replicatedLicense(ctx context.Context, client kubernetes.Interface, namespaces []string) clusterresources.License {
 	for _, namespace := range namespaces {
 		secret, err := client.CoreV1().Secrets(namespace).Get(ctx, "replicated", metav1.GetOptions{})
 		if err != nil {
@@ -2378,22 +2390,18 @@ func replicatedLicense(ctx context.Context, client kubernetes.Interface, namespa
 		if license.LicenseID == "" || license.AppSlug == "" {
 			continue
 		}
-		licenseJSON, err := json.Marshal(license)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal license data: %w", err)
-		}
-
-		return licenseJSON, nil
+		return license
 	}
 
 	// No replicated secret with a parsable license found in any namespace
-	return nil, fmt.Errorf("replicated secret with parsable license not found in any namespace")
+	return clusterresources.License{}
 }
 
 func bundleLicenseMetadata(raw []byte) clusterresources.License {
 	// Any namespace can contain a Secret named replicated. Only a signed
-	// license may choose where the bundle goes.
-	if signed, err := licensewrapper.LoadLicenseFromBytes(raw); err == nil {
+	// license may choose where the bundle goes. The v1beta1 verifier uses
+	// MD5, which panics under strict FIPS enforcement.
+	if signed, err := licensewrapper.LoadLicenseFromBytes(raw); err == nil && !(signed.IsV1() && fips140.Enforced()) {
 		err = signed.VerifySignature()
 		// As in the SDK, a data mismatch means the signature is valid and
 		// the wrapper has replaced the outer YAML with the signed fields.

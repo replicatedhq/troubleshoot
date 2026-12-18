@@ -33,7 +33,11 @@ func extractBundleLicense(bundlePath string) (clusterresources.License, error) {
 	}
 	defer file.Close()
 
-	gzReader, err := gzip.NewReader(file)
+	return readBundleLicense(file)
+}
+
+func readBundleLicense(src io.Reader) (clusterresources.License, error) {
+	gzReader, err := gzip.NewReader(src)
 	if err != nil {
 		return clusterresources.License{}, errors.Wrap(err, "failed to create gzip reader")
 	}
@@ -58,8 +62,8 @@ func extractBundleLicense(bundlePath string) (clusterresources.License, error) {
 			continue
 		}
 
-		// Only the collector's file, optionally under the bundle's root
-		// directory, can supply an upload endpoint.
+		// The path identifies a candidate only. Upload must independently
+		// verify the endpoint, even for a freshly collected archive.
 		const licensePath = constants.CLUSTER_RESOURCES_DIR + "/" + constants.CLUSTER_RESOURCES_REPLICATED_LICENSE
 		name := strings.TrimPrefix(header.Name, "./")
 		root, relative, _ := strings.Cut(name, "/")

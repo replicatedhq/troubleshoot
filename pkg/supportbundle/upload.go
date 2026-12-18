@@ -2,7 +2,9 @@ package supportbundle
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -25,6 +27,10 @@ func UploadToReplicatedApp(bundlePath, licenseID, appSlug, uploadDomain string) 
 	}
 	defer file.Close()
 
+	return uploadToReplicatedApp(file, licenseID, appSlug, uploadDomain)
+}
+
+func uploadToReplicatedApp(file *os.File, licenseID, appSlug, uploadDomain string) error {
 	stat, err := file.Stat()
 	if err != nil {
 		return errors.Wrap(err, "failed to stat file")
@@ -59,9 +65,28 @@ func UploadToReplicatedApp(bundlePath, licenseID, appSlug, uploadDomain string) 
 	return nil
 }
 
-// UploadBundleAutoDetect uses the bundle's license for any upload options the caller omitted.
+// UploadBundleAutoDetect uses a custom domain only for an archive verified
+// locally at collection time or when explicitly supplied by the caller.
 func UploadBundleAutoDetect(bundlePath string, providedLicenseID, providedAppSlug, uploadDomain string) error {
-	license, err := extractBundleLicense(bundlePath)
+	return uploadBundle(bundlePath, providedLicenseID, providedAppSlug, uploadDomain, nil)
+}
+
+// Upload verifies the destination against the current collection, without
+// depending on a writable cache or trusting any collector's output file.
+func (r *SupportBundleResponse) Upload(licenseID, appSlug, uploadDomain string) error {
+	return uploadBundle(r.ArchivePath, licenseID, appSlug, uploadDomain, &r.uploadProof)
+}
+
+func uploadBundle(bundlePath, providedLicenseID, providedAppSlug, uploadDomain string, collected *uploadFingerprint) error {
+	file, err := os.Open(bundlePath)
+	if err != nil {
+		return errors.Wrap(err, "failed to open bundle file")
+	}
+	defer file.Close()
+
+	digest := sha256.New()
+	src := io.TeeReader(file, digest)
+	license, err := readBundleLicense(src)
 	if err != nil {
 		return errors.Wrap(err, "failed to extract data from bundle")
 	}
@@ -78,15 +103,31 @@ func UploadBundleAutoDetect(bundlePath string, providedLicenseID, providedAppSlu
 	// An archive must never direct a different, caller-supplied credential
 	// to its own host. Preserve the original destination for that case.
 	domain := cmp.Or(uploadDomain, defaultUploadDomain)
-	if uploadDomain == "" && license.Endpoint != "" && licenseID == license.LicenseID {
-		domain, err = licenseUploadDomain(license.Endpoint)
-		if err != nil {
-			return err
+	if uploadDomain == "" && licenseID == license.LicenseID {
+		if license.Endpoint != "" {
+			domain, err = licenseUploadDomain(license.Endpoint)
+			if err != nil {
+				return err
+			}
+		}
+		if domain != defaultUploadDomain || (collected != nil && *collected != (uploadFingerprint{})) {
+			// tar may stop before the gzip trailer. Cover every byte, then
+			// rewind this same file descriptor for the upload.
+			if _, err := io.Copy(io.Discard, src); err != nil {
+				return errors.Wrap(err, "failed to fingerprint bundle")
+			}
+			proof := fingerprint(digest.Sum(nil), license)
+			if (collected != nil && proof != *collected) || (collected == nil && !proof.cached()) {
+				return errors.New("cannot verify the bundle's upload destination. Specify a trusted host with --upload-domain")
+			}
 		}
 	}
 
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return errors.Wrap(err, "failed to rewind bundle")
+	}
 	fmt.Printf("Uploading support bundle to %s...\n", domain)
-	if err := UploadToReplicatedApp(bundlePath, licenseID, appSlug, domain); err != nil {
+	if err := uploadToReplicatedApp(file, licenseID, appSlug, domain); err != nil {
 		if uploadDomain == "" && domain != defaultUploadDomain {
 			return errors.Wrapf(err, "failed to upload bundle to %s (use --upload-domain to override the license domain)", domain)
 		}

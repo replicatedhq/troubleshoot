@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"github.com/replicatedhq/troubleshoot/internal/clusterresources"
 	analyze "github.com/replicatedhq/troubleshoot/pkg/analyze"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/collect"
@@ -51,8 +52,9 @@ func runHostCollectors(ctx context.Context, hostCollectors []*troubleshootv1beta
 	return runLocalHostCollectors(ctx, hostCollectors, bundlePath, opts), nil
 }
 
-func runCollectors(ctx context.Context, collectors []*troubleshootv1beta2.Collect, bundlePath string, opts SupportBundleCreateOpts) (collect.CollectorResult, error) {
+func runCollectors(ctx context.Context, collectors []*troubleshootv1beta2.Collect, bundlePath string, opts SupportBundleCreateOpts) (collect.CollectorResult, clusterresources.License, error) {
 	var allCollectors []collect.Collector
+	var license clusterresources.License
 	var foundForbidden bool
 
 	collectSpecs := make([]*troubleshootv1beta2.Collect, 0)
@@ -68,7 +70,7 @@ func runCollectors(ctx context.Context, collectors []*troubleshootv1beta2.Collec
 
 	k8sClient, err := kubernetes.NewForConfig(opts.KubernetesRestConfig)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to instantiate Kubernetes client")
+		return nil, license, errors.Wrap(err, "failed to instantiate Kubernetes client")
 	}
 
 	allCollectorsMap := make(map[reflect.Type][]collect.Collector)
@@ -80,7 +82,7 @@ func runCollectors(ctx context.Context, collectors []*troubleshootv1beta2.Collec
 			if collector, ok := collectorInterface.(collect.Collector); ok {
 				err := collector.CheckRBAC(ctx, collector, desiredCollector, opts.KubernetesRestConfig, opts.Namespace)
 				if err != nil {
-					return nil, errors.Wrap(err, "failed to check RBAC for collectors")
+					return nil, license, errors.Wrap(err, "failed to check RBAC for collectors")
 				}
 				collectorType := reflect.TypeOf(collector)
 				if _, exists := allCollectorsMap[collectorType]; !exists {
@@ -115,7 +117,7 @@ func runCollectors(ctx context.Context, collectors []*troubleshootv1beta2.Collec
 	}
 
 	if foundForbidden && !opts.CollectWithoutPermissions {
-		return nil, collect.ErrInsufficientPermissionsToRun
+		return nil, license, collect.ErrInsufficientPermissionsToRun
 	}
 
 	// move Copy Collectors if any to the end of the execution list
@@ -167,7 +169,12 @@ func runCollectors(ctx context.Context, collectors []*troubleshootv1beta2.Collec
 			}
 		}
 		opts.CollectorProgressCallback(opts.ProgressChan, collector.Title())
-		result, err := collector.Collect(opts.ProgressChan)
+		var result collect.CollectorResult
+		if resources, ok := collector.(*collect.CollectClusterResources); ok {
+			result, license, err = resources.CollectWithLicense()
+		} else {
+			result, err = collector.Collect(opts.ProgressChan)
+		}
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
 			opts.ProgressChan <- errors.Errorf("failed to run collector: %s: %v", collector.Title(), err)
@@ -198,7 +205,7 @@ func runCollectors(ctx context.Context, collectors []*troubleshootv1beta2.Collec
 	// Write skipped collectors manifest to the bundle so users can see what was missed
 	collect.WriteSkippedCollectors(skippedCollectors, allCollectedData, bundlePath)
 
-	return allCollectedData, nil
+	return allCollectedData, license, nil
 }
 
 func redactCollectorResults(ctx context.Context, bundlePath string, result collect.CollectorResult, policy redact.Policy, tokenize bool) error {
