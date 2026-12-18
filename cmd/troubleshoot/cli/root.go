@@ -140,7 +140,7 @@ If no arguments are provided, specs are automatically loaded from the cluster by
 	cmd.Flags().StringSlice("metadata", []string{}, "user-provided metadata key=value pairs to include in the bundle (can be specified multiple times)")
 
 	// Upload flags
-	cmd.Flags().Bool("auto-upload", false, "automatically upload the resulting bundle to the Vendor Portal")
+	cmd.Flags().Bool("auto-upload", false, "automatically upload the bundle to "+uploadDestinationHelp)
 	cmd.Flags().String("license-id", "", "license ID for authentication when uploading (auto-detected from bundle if not provided)")
 	cmd.Flags().String("app-slug", "", "application slug when uploading (auto-detected from bundle if not provided)")
 	cmd.Flags().String("upload-domain", "", uploadDomainHelp)

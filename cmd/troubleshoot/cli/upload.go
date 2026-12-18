@@ -9,17 +9,22 @@ import (
 	"github.com/spf13/viper"
 )
 
-const uploadDomainHelp = "override the upload host (defaults to the verified license domain, or replicated.app)"
+const (
+	uploadDestinationHelp = "the verified license domain or replicated.app"
+	uploadDomainHelp      = "override the upload host (defaults to " + uploadDestinationHelp + ")"
+)
 
 func UploadCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "upload [bundle-file]",
 		Args:  cobra.ExactArgs(1),
-		Short: "Upload a support bundle to the Vendor Portal",
-		Long: `Upload a support bundle to the Vendor Portal for analysis and troubleshooting.
+		Short: "Upload a support bundle to " + uploadDestinationHelp,
+		Long: `Upload a support bundle for analysis and troubleshooting.
 
 This command automatically extracts the license ID and app slug from the bundle if not provided.
-It uses the verified license domain when available, otherwise replicated.app.
+By default, it uses the verified license domain. If the bundle has no license
+endpoint or you specify a different license ID, it uses replicated.app.
+
 For a custom domain, use the account that collected the bundle on this machine
 or specify a trusted host with --upload-domain.
 
