@@ -1,0 +1,49 @@
+pkg/collect/cluster_resources.go
+  s_13f4c513073276::t_1432f99369ddd7 6,450,452,2374,2393,2397,2402-2404
+  s_13f4c513073276::t_f0016f20dd6d7b 108-114,118,123,447-449,451,456
+pkg/supportbundle/collect.go
+  s_13f4c513073276::t_f0016f20dd6d7b 172-176
+  s_13f4c513073276::t_fbcd59c76b7145 17,55,57,73,85,120,177,208
+pkg/collect/result.go
+  s_13f4c513073276::t_fbcd59c76b7145 355-361
+  s_13f4c513073276::t_ce393c1708e367 450-453
+pkg/collect/cluster_resources_test.go
+  s_13f4c513073276::t_f88be3c4e2dbe8 6,16,18,51-64,66-70,80,102-110,126,147
+  s_13f4c513073276::t_1432f99369ddd7 97
+cmd/troubleshoot/cli/run.go
+  s_13f4c513073276::t_ce393c1708e367 261
+pkg/supportbundle/upload.go
+  s_13f4c513073276::t_76ad00d9834f2d 5,7,30-33,68-69,71-89,106-122,126-128,130
+pkg/supportbundle/extract_license.go
+  s_13f4c513073276::t_ce393c1708e367 36-40,65-66
+pkg/supportbundle/upload_test.go
+  s_13f4c513073276::t_a64f885af32da5 4,12,24-31,33,35-36,49-51,60-63,102,105,108-118,124,138,144,156-169,192-196,199-201
+  s_13f4c513073276::t_7288f113a5289f 8-9,13-14,32,34,37-48,52-59
+  s_13f4c513073276::t_62807587f63abf 64,66-91,135-136
+  s_13f4c513073276::t_4a249295130acd 65
+  s_13f4c513073276::t_deaef902a2a21c 137
+internal/clusterresources/license.go
+  s_13f4c513073276::t_1432f99369ddd7 7
+pkg/supportbundle/supportbundle.go
+  s_13f4c513073276::t_ce393c1708e367 17,64,159,171,268
+cmd/troubleshoot/cli/upload.go
+  s_13f4c513073276::t_ce393c1708e367 12,22-24
+pkg/supportbundle/upload_proof.go
+  s_13f4c513073276::t_8491c6c83fa601 1-90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "611e48842bdd6db64b265fa294abdd9f8b04331c",
+  "prompts": {},
+  "sessions": {
+    "s_13f4c513073276": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a289a8-6d9e-7f23-abf4-6e9fd8688604",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
