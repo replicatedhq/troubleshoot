@@ -116,11 +116,12 @@ type LicenseSelector struct {
 	AppSlug   string
 }
 
-func (s LicenseSelector) matches(license clusterresources.License) bool {
+// Matches reports whether the candidate satisfies the caller's upload flags.
+func (s LicenseSelector) Matches(licenseID, appSlug string) bool {
 	if s.LicenseID != "" {
-		return license.LicenseID == s.LicenseID
+		return licenseID == s.LicenseID
 	}
-	return s.AppSlug == "" || license.AppSlug == s.AppSlug
+	return s.AppSlug == "" || appSlug == s.AppSlug
 }
 
 // CollectWithLicense returns the SDK license metadata separately because
@@ -2401,7 +2402,7 @@ func replicatedLicense(ctx context.Context, client kubernetes.Interface, namespa
 		}
 
 		license := bundleLicenseMetadata([]byte(config.License))
-		if license.LicenseID == "" || license.AppSlug == "" || !selector.matches(license) {
+		if license.LicenseID == "" || license.AppSlug == "" || !selector.Matches(license.LicenseID, license.AppSlug) {
 			continue
 		}
 		return license

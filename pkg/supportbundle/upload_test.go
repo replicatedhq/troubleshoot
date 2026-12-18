@@ -89,6 +89,40 @@ func TestUploadDoesNotReuseVerificationForAnotherBundle(t *testing.T) {
 	require.ErrorContains(t, UploadBundleAutoDetect(response.ArchivePath, "", "", ""), "--upload-domain")
 }
 
+func TestAutoUploadConfigMapSelection(t *testing.T) {
+	const firstID = "firstLicenseIDAAAAAAAAAA"
+	const secondID = "secondLicenseIDAAAAAAAAAA"
+	bundle := makeBundleTarGz(t, []struct{ name, content string }{
+		{"bundle/cluster-resources/configmaps/first.json", `{"licenseID":"` + firstID + `"}`},
+		{"bundle/cluster-resources/configmaps/second.json", `{"licenseID":"` + secondID + `"}`},
+	})
+	response := SupportBundleResponse{ArchivePath: bundle}
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	var uploads []string
+	http.DefaultTransport = uploadTransport(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		uploads = append(uploads, req.Header.Get("Authorization")+" "+req.URL.String())
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+
+	require.ErrorContains(t, response.Upload("", "unknown", ""), "--license-id")
+	require.ErrorContains(t, response.Upload("unknown", "", ""), "--app-slug")
+	require.Empty(t, uploads)
+
+	require.NoError(t, response.Upload("", "second", ""))
+	require.NoError(t, response.Upload(secondID, "", ""))
+	require.NoError(t, response.Upload("", "", ""))
+	// A saved archive still supports overriding just the slug.
+	require.NoError(t, UploadBundleAutoDetect(bundle, "", "override", ""))
+	require.Equal(t, []string{
+		secondID + " https://replicated.app/supportbundle/upload/second",
+		secondID + " https://replicated.app/supportbundle/upload/second",
+		firstID + " https://replicated.app/supportbundle/upload/first",
+		firstID + " https://replicated.app/supportbundle/upload/override",
+	}, uploads)
+}
+
 func TestUploadBundleAutoDetect(t *testing.T) {
 	const (
 		vendor = `{"licenseID":"bundle-id","appSlug":"my-app","endpoint":"https://updates.example.com:8443/"}`

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
+	"github.com/replicatedhq/troubleshoot/pkg/collect"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -86,7 +87,13 @@ func uploadBundle(bundlePath, providedLicenseID, providedAppSlug, uploadDomain s
 
 	digest := sha256.New()
 	src := io.TeeReader(file, digest)
-	license, err := readBundleLicense(src)
+	// During auto-upload, the ConfigMap fallback must match the same flags
+	// as the SDK license. Manual uploads retain independent flag overrides.
+	var selector collect.LicenseSelector
+	if collected != nil {
+		selector = collect.LicenseSelector{LicenseID: providedLicenseID, AppSlug: providedAppSlug}
+	}
+	license, err := readBundleLicense(src, selector)
 	if err != nil {
 		return errors.Wrap(err, "failed to extract data from bundle")
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/replicatedhq/troubleshoot/internal/clusterresources"
+	"github.com/replicatedhq/troubleshoot/pkg/collect"
 	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"gopkg.in/yaml.v2"
 )
@@ -33,10 +34,10 @@ func extractBundleLicense(bundlePath string) (clusterresources.License, error) {
 	}
 	defer file.Close()
 
-	return readBundleLicense(file)
+	return readBundleLicense(file, collect.LicenseSelector{})
 }
 
-func readBundleLicense(src io.Reader) (clusterresources.License, error) {
+func readBundleLicense(src io.Reader, selector collect.LicenseSelector) (clusterresources.License, error) {
 	gzReader, err := gzip.NewReader(src)
 	if err != nil {
 		return clusterresources.License{}, errors.Wrap(err, "failed to create gzip reader")
@@ -70,7 +71,8 @@ func readBundleLicense(src io.Reader) (clusterresources.License, error) {
 		if name == licensePath || (root != "" && root != ".." && relative == licensePath) {
 			var license clusterresources.License
 			content, err := io.ReadAll(tarReader)
-			if err == nil && json.Unmarshal(content, &license) == nil && license.LicenseID != "" && license.AppSlug != "" {
+			if err == nil && json.Unmarshal(content, &license) == nil && license.LicenseID != "" && license.AppSlug != "" &&
+				selector.Matches(license.LicenseID, license.AppSlug) {
 				fromLicense = license
 			}
 			continue
@@ -106,7 +108,9 @@ func readBundleLicense(src io.Reader) (clusterresources.License, error) {
 			slug := strings.TrimSuffix(filename, ".json")
 			slug = strings.TrimSuffix(slug, ".yaml")
 			slug = strings.TrimSuffix(slug, ".yml")
-			fromConfigMap = clusterresources.License{LicenseID: license, AppSlug: slug}
+			if selector.Matches(license, slug) {
+				fromConfigMap = clusterresources.License{LicenseID: license, AppSlug: slug}
+			}
 		}
 	}
 
