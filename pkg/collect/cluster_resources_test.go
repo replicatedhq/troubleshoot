@@ -20,6 +20,7 @@ import (
 
 	kotsv1beta2 "github.com/replicatedhq/kotskinds/apis/kots/v1beta2"
 	kotscrypto "github.com/replicatedhq/kotskinds/pkg/crypto"
+	"github.com/replicatedhq/troubleshoot/internal/clusterresources"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/client/troubleshootclientset/scheme"
 	"github.com/stretchr/testify/assert"
@@ -62,7 +63,20 @@ func TestReplicatedLicense(t *testing.T) {
 		return
 	}
 	require.Equal(t, os.Getenv("TROUBLESHOOT_LICENSE_TEST") == "only", fips140.Enforced())
-	signed := signedTestLicense(t)
+	signLicense := testLicenseSigner(t)
+	first := clusterresources.License{LicenseID: "license-id", AppSlug: "my-app", Endpoint: "https://updates.example.com"}
+	signed := signLicense(first)
+	secret := func(t *testing.T, namespace string, license kotsv1beta2.License) *corev1.Secret {
+		t.Helper()
+		raw, err := json.Marshal(license)
+		require.NoError(t, err)
+		config, err := yaml.Marshal(map[string]string{"license": string(raw)})
+		require.NoError(t, err)
+		return &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "replicated", Namespace: namespace},
+			Data:       map[string][]byte{"config.yaml": config},
+		}
+	}
 	var outer kotscrypto.OuterSignature
 	require.NoError(t, json.Unmarshal(signed.Spec.Signature, &outer))
 	outer.LicenseData = []byte(strings.Replace(string(outer.LicenseData), "updates.example.com", "other.example.com", 1))
@@ -85,18 +99,30 @@ func TestReplicatedLicense(t *testing.T) {
 			license := signed
 			license.Spec.Endpoint = tt.endpoint
 			license.Spec.Signature = tt.signature
-			raw, err := json.Marshal(license)
-			require.NoError(t, err)
-			config, err := yaml.Marshal(map[string]string{"license": string(raw)})
-			require.NoError(t, err)
-			client := testclient.NewClientset(&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: "replicated", Namespace: "app"},
-				Data:       map[string][]byte{"config.yaml": config},
-			})
-
-			data, err := json.Marshal(replicatedLicense(t.Context(), client, []string{"other", "app"}))
+			client := testclient.NewClientset(secret(t, "app", license))
+			data, err := json.Marshal(replicatedLicense(t.Context(), client, []string{"other", "app"}, LicenseSelector{}))
 			require.NoError(t, err)
 			require.JSONEq(t, tt.want, string(data))
+		})
+	}
+
+	second := clusterresources.License{LicenseID: "other-id", AppSlug: "other-app", Endpoint: "https://other.example.com"}
+	client := testclient.NewClientset(secret(t, "alpha", signed), secret(t, "beta", signLicense(second)))
+	for _, tt := range []struct {
+		name     string
+		selector LicenseSelector
+		want     clusterresources.License
+	}{
+		{"no flags select first license", LicenseSelector{}, first},
+		{"ID selects later namespace", LicenseSelector{LicenseID: second.LicenseID}, second},
+		{"slug selects later namespace", LicenseSelector{AppSlug: second.AppSlug}, second},
+		{"ID takes precedence over slug", LicenseSelector{LicenseID: second.LicenseID, AppSlug: first.AppSlug}, second},
+		{"unknown ID does not match by slug", LicenseSelector{LicenseID: "unknown", AppSlug: first.AppSlug}, clusterresources.License{}},
+		{"unknown slug excludes unrelated licenses", LicenseSelector{AppSlug: "unknown"}, clusterresources.License{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := replicatedLicense(t.Context(), client, []string{"alpha", "beta"}, tt.selector)
+			require.Equal(t, tt.want, got)
 		})
 	}
 
@@ -111,7 +137,7 @@ func TestReplicatedLicense(t *testing.T) {
 }
 
 // Sign synthetic license data so the test doesn't need a customer license.
-func signedTestLicense(t *testing.T) kotsv1beta2.License {
+func testLicenseSigner(t *testing.T) func(clusterresources.License) kotsv1beta2.License {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -132,24 +158,26 @@ func signedTestLicense(t *testing.T) kotsv1beta2.License {
 		require.NoError(t, err)
 		return data
 	}
-	license := kotsv1beta2.License{
-		TypeMeta: metav1.TypeMeta{APIVersion: "kots.io/v1beta2", Kind: "License"},
-		Spec: kotsv1beta2.LicenseSpec{
-			LicenseID: "license-id", AppSlug: "my-app", Endpoint: "https://updates.example.com",
-			CustomerName: "excluded from bundle metadata",
-		},
+	return func(metadata clusterresources.License) kotsv1beta2.License {
+		license := kotsv1beta2.License{
+			TypeMeta: metav1.TypeMeta{APIVersion: "kots.io/v1beta2", Kind: "License"},
+			Spec: kotsv1beta2.LicenseSpec{
+				LicenseID: metadata.LicenseID, AppSlug: metadata.AppSlug, Endpoint: metadata.Endpoint,
+				CustomerName: "excluded from bundle metadata",
+			},
+		}
+		data := marshal(license)
+		license.Spec.Signature = marshal(kotscrypto.OuterSignature{
+			LicenseData: data,
+			InnerSignature: marshal(kotscrypto.InnerSignature{
+				PublicKey:          string(public),
+				KeySignature:       marshal(kotscrypto.KeySignature{Signature: []byte("legacy")}),
+				V2KeySignature:     marshal(kotscrypto.KeySignature{Signature: sign(public)}),
+				V2LicenseSignature: sign(data),
+			}),
+		})
+		return license
 	}
-	data := marshal(license)
-	license.Spec.Signature = marshal(kotscrypto.OuterSignature{
-		LicenseData: data,
-		InnerSignature: marshal(kotscrypto.InnerSignature{
-			PublicKey:          string(public),
-			KeySignature:       marshal(kotscrypto.KeySignature{Signature: []byte("legacy")}),
-			V2KeySignature:     marshal(kotscrypto.KeySignature{Signature: sign(public)}),
-			V2LicenseSignature: sign(data),
-		}),
-	})
-	return license
 }
 
 func TestImagePullSecrets(t *testing.T) {

@@ -55,6 +55,9 @@ type SupportBundleCreateOpts struct {
 	TokenizationStats   bool   // Include detailed tokenization statistics
 
 	UserMetadata map[string]string // User-provided key=value metadata pairs
+
+	// LicenseSelector selects the SDK license to include for auto-upload.
+	LicenseSelector collect.LicenseSelector
 }
 
 type SupportBundleResponse struct {

@@ -208,7 +208,15 @@ func runTroubleshoot(v *viper.Viper, args []string) error {
 		return errors.Wrap(err, "invalid metadata flag")
 	}
 
+	autoUpload := v.GetBool("auto-upload")
+	var uploadLicense collect.LicenseSelector
+	if autoUpload {
+		uploadLicense.LicenseID = v.GetString("license-id")
+		uploadLicense.AppSlug = v.GetString("app-slug")
+	}
+
 	createOpts := supportbundle.SupportBundleCreateOpts{
+		LicenseSelector:                 uploadLicense,
 		CollectorProgressCallback:       collectorCB,
 		CollectWithoutPermissions:       v.GetBool("collect-without-permissions"),
 		RemoteHostCollectTimeoutSeconds: v.GetInt("remote-host-collect-timeout"),
@@ -253,12 +261,8 @@ func runTroubleshoot(v *viper.Viper, args []string) error {
 	}
 
 	// Attempt auto-upload before any early returns
-	if v.GetBool("auto-upload") && !response.FileUploaded {
-		licenseID := v.GetString("license-id")
-		appSlug := v.GetString("app-slug")
-		uploadDomain := v.GetString("upload-domain")
-
-		if err := response.Upload(licenseID, appSlug, uploadDomain); err != nil {
+	if autoUpload && !response.FileUploaded {
+		if err := response.Upload(uploadLicense.LicenseID, uploadLicense.AppSlug, v.GetString("upload-domain")); err != nil {
 			fmt.Fprintf(os.Stderr, "Auto-upload failed: %v\n", err)
 			fmt.Fprintf(os.Stderr, "You can manually upload the bundle using: support-bundle upload %s\n", response.ArchivePath)
 		} else {

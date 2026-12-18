@@ -109,6 +109,14 @@ func TestUploadBundleAutoDetect(t *testing.T) {
 			name: "auto-upload without cache", metadata: vendor, verified: true, auto: true,
 			wantDomain: "updates.example.com:8443", wantID: "bundle-id", wantSlug: "my-app",
 		},
+		{
+			name: "auto-upload with matching ID", metadata: vendor, licenseID: "bundle-id", verified: true, auto: true,
+			wantDomain: "updates.example.com:8443", wantID: "bundle-id", wantSlug: "my-app",
+		},
+		{
+			name: "auto-upload with matching slug", metadata: vendor, appSlug: "my-app", verified: true, auto: true,
+			wantDomain: "updates.example.com:8443", wantID: "bundle-id", wantSlug: "my-app",
+		},
 		{name: "unsigned metadata", metadata: vendor, wantErr: "--upload-domain"},
 		{name: "matching ID does not authorize the host", metadata: vendor, licenseID: "bundle-id", wantErr: "--upload-domain"},
 		{name: "auto-upload without verified license", metadata: vendor, auto: true, wantErr: "--upload-domain"},

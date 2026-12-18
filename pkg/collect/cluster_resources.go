@@ -105,13 +105,27 @@ EMPTY_NAMESPACE_FOUND:
 }
 
 func (c *CollectClusterResources) Collect(progressChan chan<- interface{}) (CollectorResult, error) {
-	result, _, err := c.CollectWithLicense()
+	result, _, err := c.CollectWithLicense(LicenseSelector{})
 	return result, err
+}
+
+// LicenseSelector selects a Replicated SDK license across the collected namespaces.
+// LicenseID takes precedence over AppSlug. The zero value selects the first usable license.
+type LicenseSelector struct {
+	LicenseID string
+	AppSlug   string
+}
+
+func (s LicenseSelector) matches(license clusterresources.License) bool {
+	if s.LicenseID != "" {
+		return license.LicenseID == s.LicenseID
+	}
+	return s.AppSlug == "" || license.AppSlug == s.AppSlug
 }
 
 // CollectWithLicense returns the SDK license metadata separately because
 // subsequent collectors can overwrite cluster-resources/license.json.
-func (c *CollectClusterResources) CollectWithLicense() (CollectorResult, clusterresources.License, error) {
+func (c *CollectClusterResources) CollectWithLicense(selector LicenseSelector) (CollectorResult, clusterresources.License, error) {
 	klog.V(4).Infof("CollectClusterResources.Collect")
 	client, err := kubernetes.NewForConfig(c.ClientConfig)
 	if err != nil {
@@ -444,7 +458,7 @@ func (c *CollectClusterResources) CollectWithLicense() (CollectorResult, cluster
 	output.SaveResult(c.BundlePath, path.Join(constants.CLUSTER_RESOURCES_DIR, fmt.Sprintf("%s-errors.json", constants.CLUSTER_RESOURCES_MUTATING_WEBHOOK_CONFIGURATIONS)), marshalErrors(mutatingWebhookConfigurationsErrors))
 
 	// Replicated License
-	license := replicatedLicense(ctx, client, namespaceNames)
+	license := replicatedLicense(ctx, client, namespaceNames, selector)
 	if license.LicenseID != "" {
 		licenseData, err := json.Marshal(license)
 		if err != nil {
@@ -2371,7 +2385,7 @@ func storeCustomResource(name string, objects any, m map[string][]byte) error {
 }
 
 // replicatedLicense collects upload metadata from the Replicated SDK's Secret.
-func replicatedLicense(ctx context.Context, client kubernetes.Interface, namespaces []string) clusterresources.License {
+func replicatedLicense(ctx context.Context, client kubernetes.Interface, namespaces []string, selector LicenseSelector) clusterresources.License {
 	for _, namespace := range namespaces {
 		secret, err := client.CoreV1().Secrets(namespace).Get(ctx, "replicated", metav1.GetOptions{})
 		if err != nil {
@@ -2387,13 +2401,13 @@ func replicatedLicense(ctx context.Context, client kubernetes.Interface, namespa
 		}
 
 		license := bundleLicenseMetadata([]byte(config.License))
-		if license.LicenseID == "" || license.AppSlug == "" {
+		if license.LicenseID == "" || license.AppSlug == "" || !selector.matches(license) {
 			continue
 		}
 		return license
 	}
 
-	// No replicated secret with a parsable license found in any namespace
+	// Never pair a caller's selection with an unrelated SDK license.
 	return clusterresources.License{}
 }
 

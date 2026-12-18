@@ -171,7 +171,7 @@ func runCollectors(ctx context.Context, collectors []*troubleshootv1beta2.Collec
 		opts.CollectorProgressCallback(opts.ProgressChan, collector.Title())
 		var result collect.CollectorResult
 		if resources, ok := collector.(*collect.CollectClusterResources); ok {
-			result, license, err = resources.CollectWithLicense()
+			result, license, err = resources.CollectWithLicense(opts.LicenseSelector)
 		} else {
 			result, err = collector.Collect(opts.ProgressChan)
 		}
