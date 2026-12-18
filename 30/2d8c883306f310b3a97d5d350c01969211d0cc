@@ -1,0 +1,19 @@
+pkg/supportbundle/upload_test.go
+  s_7baa657f8517a9::t_6c1dd0515d0ed4 55,58,67-74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "302d8c883306f310b3a97d5d350c01969211d0cc",
+  "prompts": {},
+  "sessions": {
+    "s_7baa657f8517a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28a5f-b0c4-74c1-b53a-db4a5d4a6525",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
