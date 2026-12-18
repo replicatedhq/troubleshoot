@@ -387,7 +387,6 @@
               "clusterResource": {
                 "type": "object",
                 "required": [
-                  "clusterScoped",
                   "kind",
                   "name",
                   "outcomes",

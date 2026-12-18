@@ -32,3 +32,23 @@ func ParseComparisonOperator(s string) (ComparisonOperator, error) {
 
 	return Unknown, fmt.Errorf("unknown operator: %s", s)
 }
+
+// matches applies the operator to the ordering of the actual and expected values.
+func (op ComparisonOperator) matches(order int) (bool, error) {
+	switch op {
+	case Equal:
+		return order == 0, nil
+	case NotEqual:
+		return order != 0, nil
+	case LessThan:
+		return order < 0, nil
+	case LessThanOrEqual:
+		return order <= 0, nil
+	case GreaterThan:
+		return order > 0, nil
+	case GreaterThanOrEqual:
+		return order >= 0, nil
+	default:
+		return false, fmt.Errorf("unsupported comparison operator %d", op)
+	}
+}

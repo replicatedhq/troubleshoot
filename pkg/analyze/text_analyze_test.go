@@ -2,7 +2,9 @@ package analyzer
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -613,7 +615,7 @@ func Test_textAnalyze(t *testing.T) {
 				},
 				CollectorName: "text-collector-templated-regex-message",
 				FileName:      "cfile-1.txt",
-				RegexGroups:   `"name":\s*"(?P<CRName>.*?)".*namespace":\s*"(?P<Namespace>.*?)".*warning":\s*.*"(?P<Error>mywarning.*?)"`,
+				RegexGroups:   `"name":\s*"(?P<CRName>.*?)".*namespace":\s*"(?P<Namespace>.*?)".*warning":\s*.*"(?P<Warning>mywarning.*?)"`,
 			},
 			expectResult: []AnalyzeResult{
 				{
@@ -928,6 +930,24 @@ func Test_textAnalyze(t *testing.T) {
 	}
 }
 
+func TestRegexGroupFallback(t *testing.T) {
+	for _, tc := range []struct{ pattern, when, message string }{
+		{"(?P<state>paused)", "state != paused", "fallback"},
+		{"(?P<state>paused)?running", `state == ""`, "fallback"},
+		{"(?P<state>.*)running", `state == ""`, "matched"},
+		{"(?P<state>running)", "state != paused", "matched"},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			result, err := analyzeRegexGroups(tc.pattern, []byte("running"), []*troubleshootv1beta2.Outcome{
+				{Fail: &troubleshootv1beta2.SingleOutcome{When: tc.when, Message: "matched"}},
+				{Pass: &troubleshootv1beta2.SingleOutcome{Message: "fallback"}},
+			}, "state")
+			require.NoError(t, err)
+			require.Equal(t, tc.message, result.Message)
+		})
+	}
+}
+
 func Test_compareRegex(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -974,7 +994,7 @@ func Test_compareRegex(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			req := require.New(t)
 
-			actual, err := compareRegex(test.conditional, test.foundMatches)
+			actual, err := compareRegex(test.conditional, slices.Collect(maps.Keys(test.foundMatches)), test.foundMatches)
 			req.NoError(err)
 
 			req.Equal(test.expected, actual)

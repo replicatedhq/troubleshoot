@@ -1,9 +1,11 @@
 package analyzer
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -212,7 +214,7 @@ func analyzeRegexGroups(pattern string, collected []byte, outcomes []*troublesho
 		return nil, errors.Wrapf(err, "failed to compile regex: %s", pattern)
 	}
 
-	match := re.FindStringSubmatch(string(collected))
+	indices := re.FindSubmatchIndex(collected)
 
 	result := &AnalyzeResult{
 		Title:   checkName,
@@ -221,16 +223,19 @@ func analyzeRegexGroups(pattern string, collected []byte, outcomes []*troublesho
 	}
 
 	foundMatches := map[string]string{}
-	for i, name := range re.SubexpNames() {
-		if i != 0 && name != "" && len(match) > i {
-			foundMatches[name] = match[i]
+	names := re.SubexpNames()
+	for i, name := range names {
+		// Unmatched optional groups have index -1. A matched empty string
+		// still participates in comparisons and message templates.
+		if name != "" && len(indices) > 2*i && indices[2*i] >= 0 {
+			foundMatches[name] = string(collected[indices[2*i]:indices[2*i+1]])
 		}
 	}
 
 	// allow fallthrough
 	for _, outcome := range outcomes {
 		if outcome.Fail != nil {
-			isMatch, err := compareRegex(outcome.Fail.When, foundMatches)
+			isMatch, err := compareRegex(outcome.Fail.When, names, foundMatches)
 			if err != nil {
 				return result, errors.Wrap(err, "failed to compare regex fail conditional")
 			}
@@ -247,7 +252,7 @@ func analyzeRegexGroups(pattern string, collected []byte, outcomes []*troublesho
 				return result, nil
 			}
 		} else if outcome.Warn != nil {
-			isMatch, err := compareRegex(outcome.Warn.When, foundMatches)
+			isMatch, err := compareRegex(outcome.Warn.When, names, foundMatches)
 			if err != nil {
 				return result, errors.Wrap(err, "failed to compare regex warn conditional")
 			}
@@ -264,7 +269,7 @@ func analyzeRegexGroups(pattern string, collected []byte, outcomes []*troublesho
 				return result, nil
 			}
 		} else if outcome.Pass != nil {
-			isMatch, err := compareRegex(outcome.Pass.When, foundMatches)
+			isMatch, err := compareRegex(outcome.Pass.When, names, foundMatches)
 			if err != nil {
 				return result, errors.Wrap(err, "failed to compare regex pass conditional")
 			}
@@ -286,68 +291,46 @@ func analyzeRegexGroups(pattern string, collected []byte, outcomes []*troublesho
 	return result, nil
 }
 
-func compareRegex(conditional string, foundMatches map[string]string) (bool, error) {
+func compareRegex(conditional string, names []string, foundMatches map[string]string) (bool, error) {
 	if conditional == "" {
 		return true, nil
 	}
-	parts := strings.Split(strings.TrimSpace(conditional), " ")
-
+	parts := strings.Fields(conditional)
 	if len(parts) != 3 {
 		return false, errors.New("unable to parse regex conditional")
 	}
 
-	lookForMatchName := parts[0]
-	operator := parts[1]
-	lookForValue := parts[2]
-
-	// handle empty strings
-	if lookForValue == "''" || lookForValue == `""` {
-		lookForValue = ""
+	name, operator, expected := parts[0], parts[1], parts[2]
+	op, err := ParseComparisonOperator(operator)
+	if err != nil {
+		return false, err
+	}
+	if !slices.Contains(names, name) {
+		return false, fmt.Errorf("unknown capture %q in regex conditional", name)
+	}
+	if expected == "''" || expected == `""` {
+		expected = ""
 	}
 
-	foundValue, ok := foundMatches[lookForMatchName]
+	// Validate the condition even if the pattern didn't match this input.
+	want, numberErr := strconv.ParseInt(expected, 10, 64)
+	if errors.Is(numberErr, strconv.ErrRange) {
+		return false, errors.Wrap(numberErr, "comparison value out of range")
+	}
+	if numberErr != nil && op != Equal && op != NotEqual {
+		return false, fmt.Errorf("unexpected operator %q for string capture %q, use equality or inequality", operator, name)
+	}
+	actual, ok := foundMatches[name]
 	if !ok {
-		// not an error, just wasn't matched
 		return false, nil
 	}
-
-	// if the value side of the conditional is an int, we assume it's an int
-	lookForValueInt, err := strconv.Atoi(lookForValue)
-	if err == nil {
-		foundValueInt, err := strconv.Atoi(foundValue)
-		if err != nil {
-			// not an error but maybe it should be...
-			return false, nil
-		}
-
-		switch operator {
-		case "=":
-			fallthrough
-		case "==":
-			fallthrough
-		case "===":
-			return foundValueInt == lookForValueInt, nil
-
-		case "<":
-			return foundValueInt < lookForValueInt, nil
-
-		case ">":
-			return foundValueInt > lookForValueInt, nil
-
-		case "<=":
-			return foundValueInt <= lookForValueInt, nil
-
-		case ">=":
-			return foundValueInt >= lookForValueInt, nil
-		}
-	} else {
-		// all we can support is "=" and "==" and "===" for now
-		if operator != "=" && operator != "==" && operator != "===" {
-			return false, fmt.Errorf("unexpected operator %q in regex comparator, cannot compare %q and %q", operator, foundValue, lookForValue)
-		}
-
-		return foundValue == lookForValue, nil
+	if numberErr != nil {
+		return op.matches(cmp.Compare(actual, expected))
 	}
-
-	return false, nil
+	got, err := strconv.ParseInt(actual, 10, 64)
+	if err != nil {
+		// strconv's error includes the captured resource value.
+		return false, fmt.Errorf("capture %q is not an integer", name)
+	}
+	return op.matches(cmp.Compare(got, want))
 }

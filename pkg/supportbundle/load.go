@@ -79,9 +79,7 @@ func ParseSupportBundle(doc []byte, followURI bool) (*troubleshootv1beta2.Suppor
 		return nil, errors.Wrap(err, "failed to convert to v1beta2")
 	}
 
-	decode := scheme.Codecs.UniversalDeserializer().Decode
-
-	obj, _, err := decode(doc, nil, nil)
+	obj, _, err := docrewrite.Decode(scheme.Codecs.UniversalDeserializer(), doc)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to parse document")
 	}

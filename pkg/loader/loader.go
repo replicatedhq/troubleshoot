@@ -450,11 +450,11 @@ func (l *specLoader) loadFromSplitDocs(splitdocs []string) (*TroubleshootKinds, 
 				err = errors.Wrapf(err, "failed to convert doc to troubleshoot.sh/v1beta2 kind: '\n%s'", doc)
 			}
 		} else {
-			obj, _, err = decoder.Decode(converted, nil, nil)
+			obj, _, err = docrewrite.Decode(decoder, converted)
 			// Preserve the legacy path for scalar-only preflights. Decode
 			// references without looking up their values until execution.
 			if err != nil && v3Preflight {
-				obj, _, err = decoder.Decode([]byte(doc), nil, nil)
+				obj, _, err = docrewrite.Decode(decoder, []byte(doc))
 				if err != nil {
 					err = describePreflightDecodeError(index+1, err)
 				}
@@ -547,6 +547,9 @@ func recoverPostgresURIs(doc string) *troubleshootv1beta3.Preflight {
 	if err != nil || json.Unmarshal(data, &recovered) != nil {
 		return nil
 	}
+	if troubleshootv1beta2.DefaultClusterResourceScopes(data, recovered.Spec.Analyzers) != nil {
+		return nil
+	}
 	return &recovered
 }
 
@@ -569,7 +572,7 @@ func describePreflightDecodeError(document int, err error) error {
 // loadV1Beta3Spec handles loading and resolving v1beta3 specs
 func (l *specLoader) loadV1Beta3Spec(doc string, kinds *TroubleshootKinds) error {
 	// Unmarshal to v1beta3 types
-	obj, _, err := decoder.Decode([]byte(doc), nil, nil)
+	obj, _, err := docrewrite.Decode(decoder, []byte(doc))
 	if err != nil {
 		return types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES,
 			errors.Wrapf(err, "failed to decode v1beta3 spec: '%s'", doc),
