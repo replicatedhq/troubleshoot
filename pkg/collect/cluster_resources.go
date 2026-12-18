@@ -11,6 +11,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/replicatedhq/kotskinds/pkg/licensewrapper"
+	licensewrappertypes "github.com/replicatedhq/kotskinds/pkg/licensewrapper/types"
+	"github.com/replicatedhq/troubleshoot/internal/clusterresources"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/k8sutil"
@@ -2355,25 +2358,8 @@ func storeCustomResource(name string, objects any, m map[string][]byte) error {
 	return nil
 }
 
-// replicatedLicense searches for the replicated secret across namespaces,
-// extracts the config.yaml field, and extracts the licenseID and appSlug.
-// Note: secret.Data already contains decoded bytes; no base64 decoding is required.
-func replicatedLicense(ctx context.Context, client *kubernetes.Clientset, namespaces []string) ([]byte, error) {
-	// Structure to parse the config.yaml content
-	type ConfigYAML struct {
-		License string `yaml:"license"` // This is a YAML string containing the License object
-	}
-
-	type LicenseSpec struct {
-		LicenseID string `yaml:"licenseID"`
-		AppSlug   string `yaml:"appSlug"`
-	}
-
-	type License struct {
-		Spec LicenseSpec `yaml:"spec"`
-	}
-
-	// Search through all namespaces for the replicated secret
+// replicatedLicense collects upload metadata from the Replicated SDK's Secret.
+func replicatedLicense(ctx context.Context, client kubernetes.Interface, namespaces []string) ([]byte, error) {
 	for _, namespace := range namespaces {
 		secret, err := client.CoreV1().Secrets(namespace).Get(ctx, "replicated", metav1.GetOptions{})
 		if err != nil {
@@ -2381,34 +2367,18 @@ func replicatedLicense(ctx context.Context, client *kubernetes.Clientset, namesp
 			continue
 		}
 
-		// Extract the config.yaml field from the secret data
-		configYAMLBase64, exists := secret.Data["config.yaml"]
-		if !exists {
+		var config struct {
+			License string `yaml:"license"`
+		}
+		if err := yaml.Unmarshal(secret.Data["config.yaml"], &config); err != nil || config.License == "" {
 			continue
 		}
 
-		configYAMLBytes := configYAMLBase64
-
-		// Parse the YAML to extract the license field
-		var config ConfigYAML
-		if err := yaml.Unmarshal(configYAMLBytes, &config); err != nil {
-			// Malformed config in this namespace; try the next namespace
+		license := bundleLicenseMetadata([]byte(config.License))
+		if license.LicenseID == "" || license.AppSlug == "" {
 			continue
 		}
-
-		// Parse the license field (which is a YAML string) to extract licenseID and appSlug
-		var license License
-		if err := yaml.Unmarshal([]byte(config.License), &license); err != nil {
-			// Malformed license in this namespace; try the next namespace
-			continue
-		}
-
-		// Return both licenseID and appSlug as JSON
-		licenseData := map[string]string{
-			"licenseID": license.Spec.LicenseID,
-			"appSlug":   license.Spec.AppSlug,
-		}
-		licenseJSON, err := json.Marshal(licenseData)
+		licenseJSON, err := json.Marshal(license)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal license data: %w", err)
 		}
@@ -2418,4 +2388,30 @@ func replicatedLicense(ctx context.Context, client *kubernetes.Clientset, namesp
 
 	// No replicated secret with a parsable license found in any namespace
 	return nil, fmt.Errorf("replicated secret with parsable license not found in any namespace")
+}
+
+func bundleLicenseMetadata(raw []byte) clusterresources.License {
+	// Any namespace can contain a Secret named replicated. Only a signed
+	// license may choose where the bundle goes.
+	if signed, err := licensewrapper.LoadLicenseFromBytes(raw); err == nil {
+		err = signed.VerifySignature()
+		// As in the SDK, a data mismatch means the signature is valid and
+		// the wrapper has replaced the outer YAML with the signed fields.
+		if err == nil || licensewrappertypes.IsLicenseDataValidationError(err) {
+			return clusterresources.License{
+				LicenseID: signed.GetLicenseID(),
+				AppSlug:   signed.GetAppSlug(),
+				Endpoint:  signed.GetEndpoint(),
+			}
+		}
+	}
+
+	// Keep legacy ID/slug detection without accepting an unverified endpoint.
+	var legacy struct {
+		Spec clusterresources.License `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &legacy); err != nil {
+		return clusterresources.License{}
+	}
+	return legacy.Spec
 }

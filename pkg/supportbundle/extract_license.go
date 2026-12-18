@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
+	"github.com/replicatedhq/troubleshoot/internal/clusterresources"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"gopkg.in/yaml.v2"
 )
 
@@ -20,15 +22,20 @@ import (
 // cluster-resources/configmaps/* for a license field
 // Returns both the license ID and the app slug
 func ExtractLicenseFromBundle(bundlePath string) (string, string, error) {
+	license, err := extractBundleLicense(bundlePath)
+	return license.LicenseID, license.AppSlug, err
+}
+
+func extractBundleLicense(bundlePath string) (clusterresources.License, error) {
 	file, err := os.Open(bundlePath)
 	if err != nil {
-		return "", "", errors.Wrap(err, "failed to open bundle file")
+		return clusterresources.License{}, errors.Wrap(err, "failed to open bundle file")
 	}
 	defer file.Close()
 
 	gzReader, err := gzip.NewReader(file)
 	if err != nil {
-		return "", "", errors.Wrap(err, "failed to create gzip reader")
+		return clusterresources.License{}, errors.Wrap(err, "failed to create gzip reader")
 	}
 	defer gzReader.Close()
 
@@ -36,8 +43,7 @@ func ExtractLicenseFromBundle(bundlePath string) (string, string, error) {
 
 	// Collect results from both sources in a single pass; license.json takes priority
 	// regardless of its position in the tar, since configmaps often appear earlier.
-	var licenseJSONID, licenseJSONSlug string
-	var configmapID, configmapSlug string
+	var fromLicense, fromConfigMap clusterresources.License
 
 	for {
 		header, err := tarReader.Next()
@@ -45,35 +51,30 @@ func ExtractLicenseFromBundle(bundlePath string) (string, string, error) {
 			break
 		}
 		if err != nil {
-			return "", "", errors.Wrap(err, "failed to read tar header")
+			return clusterresources.License{}, errors.Wrap(err, "failed to read tar header")
 		}
 
 		if header.Typeflag != tar.TypeReg {
 			continue
 		}
 
-		// First priority: cluster-resources/license.json
-		if strings.Contains(header.Name, "cluster-resources/license.json") {
-			content := make([]byte, header.Size)
-			if _, err := io.ReadFull(tarReader, content); err != nil {
-				continue
-			}
-			var licenseData struct {
-				LicenseID string `json:"licenseID"`
-				AppSlug   string `json:"appSlug"`
-			}
-			if err := json.Unmarshal(content, &licenseData); err == nil {
-				if licenseData.LicenseID != "" && licenseData.AppSlug != "" {
-					licenseJSONID = licenseData.LicenseID
-					licenseJSONSlug = licenseData.AppSlug
-				}
+		// Only the collector's file, optionally under the bundle's root
+		// directory, can supply an upload endpoint.
+		const licensePath = constants.CLUSTER_RESOURCES_DIR + "/" + constants.CLUSTER_RESOURCES_REPLICATED_LICENSE
+		name := strings.TrimPrefix(header.Name, "./")
+		root, relative, _ := strings.Cut(name, "/")
+		if name == licensePath || (root != "" && root != ".." && relative == licensePath) {
+			var license clusterresources.License
+			content, err := io.ReadAll(tarReader)
+			if err == nil && json.Unmarshal(content, &license) == nil && license.LicenseID != "" && license.AppSlug != "" {
+				fromLicense = license
 			}
 			continue
 		}
 
 		// Fallback: cluster-resources/configmaps/
-		if configmapID != "" {
-			continue // already have a configmap result
+		if fromLicense.LicenseID != "" || fromConfigMap.LicenseID != "" {
+			continue
 		}
 		if !strings.Contains(header.Name, "cluster-resources/configmaps/") {
 			continue
@@ -101,18 +102,14 @@ func ExtractLicenseFromBundle(bundlePath string) (string, string, error) {
 			slug := strings.TrimSuffix(filename, ".json")
 			slug = strings.TrimSuffix(slug, ".yaml")
 			slug = strings.TrimSuffix(slug, ".yml")
-			configmapID = license
-			configmapSlug = slug
+			fromConfigMap = clusterresources.License{LicenseID: license, AppSlug: slug}
 		}
 	}
 
-	if licenseJSONID != "" {
-		return licenseJSONID, licenseJSONSlug, nil
+	if fromLicense.LicenseID != "" {
+		return fromLicense, nil
 	}
-	if configmapID != "" {
-		return configmapID, configmapSlug, nil
-	}
-	return "", "", nil // No license found
+	return fromConfigMap, nil
 }
 
 // extractLicenseFromConfigMap attempts to extract a license ID from a ConfigMap YAML

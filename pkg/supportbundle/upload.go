@@ -1,15 +1,22 @@
 package supportbundle
 
 import (
+	"cmp"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/pkg/errors"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// UploadToReplicatedApp uploads a support bundle directly to replicated.app
-// using the app slug as the upload path
+const defaultUploadDomain = "replicated.app"
+
+// UploadToReplicatedApp uploads a support bundle to the selected Replicated app service.
 func UploadToReplicatedApp(bundlePath, licenseID, appSlug, uploadDomain string) error {
 	// Open the bundle file
 	file, err := os.Open(bundlePath)
@@ -23,14 +30,8 @@ func UploadToReplicatedApp(bundlePath, licenseID, appSlug, uploadDomain string) 
 		return errors.Wrap(err, "failed to stat file")
 	}
 
-	// Use custom domain if provided, otherwise default to replicated.app
-	domain := uploadDomain
-	if domain == "" {
-		domain = "replicated.app"
-	}
-
-	// Build the upload URL using the app slug
-	uploadURL := fmt.Sprintf("https://%s/supportbundle/upload/%s", domain, appSlug)
+	domain := cmp.Or(uploadDomain, defaultUploadDomain)
+	uploadURL := fmt.Sprintf("https://%s/supportbundle/upload/%s", domain, url.PathEscape(appSlug))
 
 	// Create the request
 	req, err := http.NewRequest("POST", uploadURL, file)
@@ -58,45 +59,61 @@ func UploadToReplicatedApp(bundlePath, licenseID, appSlug, uploadDomain string) 
 	return nil
 }
 
-// UploadBundleAutoDetect uploads a support bundle with automatic license and app slug detection
+// UploadBundleAutoDetect uses the bundle's license for any upload options the caller omitted.
 func UploadBundleAutoDetect(bundlePath string, providedLicenseID, providedAppSlug, uploadDomain string) error {
-	licenseID := providedLicenseID
-
-	// Always extract from bundle to get app slug (and license if not provided)
-	extractedLicense, extractedAppSlug, err := ExtractLicenseFromBundle(bundlePath)
+	license, err := extractBundleLicense(bundlePath)
 	if err != nil {
 		return errors.Wrap(err, "failed to extract data from bundle")
 	}
 
-	// Use provided license ID if given, otherwise use extracted one
+	licenseID := cmp.Or(providedLicenseID, license.LicenseID)
 	if licenseID == "" {
-		if extractedLicense == "" {
-			return errors.New("could not find license ID in bundle. Please provide --license-id")
-		}
-		licenseID = extractedLicense
+		return errors.New("could not find license ID in bundle. Please provide --license-id")
 	}
-
-	// Use provided app slug if given, otherwise use extracted one
-	appSlug := providedAppSlug
+	appSlug := cmp.Or(providedAppSlug, license.AppSlug)
 	if appSlug == "" {
-		if extractedAppSlug == "" {
-			return errors.New("could not determine app slug from bundle. Please provide --app-slug")
+		return errors.New("could not determine app slug from bundle. Please provide --app-slug")
+	}
+
+	// An archive must never direct a different, caller-supplied credential
+	// to its own host. Preserve the original destination for that case.
+	domain := cmp.Or(uploadDomain, defaultUploadDomain)
+	if uploadDomain == "" && license.Endpoint != "" && licenseID == license.LicenseID {
+		domain, err = licenseUploadDomain(license.Endpoint)
+		if err != nil {
+			return err
 		}
-		appSlug = extractedAppSlug
 	}
 
-	// Determine target domain for upload message
-	targetDomain := uploadDomain
-	if targetDomain == "" {
-		targetDomain = "replicated.app"
-	}
-
-	// Upload the bundle
-	fmt.Printf("Uploading support bundle to %s...\n", targetDomain)
-	if err := UploadToReplicatedApp(bundlePath, licenseID, appSlug, uploadDomain); err != nil {
+	fmt.Printf("Uploading support bundle to %s...\n", domain)
+	if err := UploadToReplicatedApp(bundlePath, licenseID, appSlug, domain); err != nil {
+		if uploadDomain == "" && domain != defaultUploadDomain {
+			return errors.Wrapf(err, "failed to upload bundle to %s (use --upload-domain to override the license domain)", domain)
+		}
 		return errors.Wrap(err, "failed to upload bundle")
 	}
 
 	fmt.Printf("Successfully uploaded support bundle\n")
 	return nil
+}
+
+// The license contains an HTTPS origin. The CLI supplies the upload path.
+func licenseUploadDomain(endpoint string) (string, error) {
+	invalid := errors.New("invalid license endpoint, specify the upload host with --upload-domain")
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.User != nil ||
+		(u.EscapedPath() != "" && u.EscapedPath() != "/") || strings.ContainsAny(endpoint, "?#") {
+		return "", invalid
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if net.ParseIP(host) != nil || len(validation.IsFullyQualifiedDomainName(nil, host)) != 0 {
+		return "", invalid
+	}
+	if strings.Contains(u.Host, ":") {
+		port, err := strconv.Atoi(u.Port())
+		if err != nil || len(validation.IsValidPortNum(port)) != 0 {
+			return "", invalid
+		}
+	}
+	return u.Host, nil
 }

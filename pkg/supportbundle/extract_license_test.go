@@ -77,6 +77,30 @@ func TestExtractLicenseFromBundle_PrefersLicenseJSONOverConfigmap(t *testing.T) 
 	}
 }
 
+func TestExtractBundleLicenseEndpoint(t *testing.T) {
+	const license = `{"licenseID":"license-id","appSlug":"my-app","endpoint":"https://updates.example.com"}`
+	const configmap = `{"licenseID":"fallbackLicenseIDAAAAAAAAAA","endpoint":"https://ignored.example.com"}`
+	for _, name := range []string{"cluster-resources/license.json", "bundle/cluster-resources/license.json"} {
+		bundle := makeBundleTarGz(t, []struct{ name, content string }{
+			{"bundle/cluster-resources/configmaps/other.json", configmap},
+			{name, license},
+		})
+		got, err := extractBundleLicense(bundle)
+		if err != nil || got.LicenseID != "license-id" || got.AppSlug != "my-app" || got.Endpoint != "https://updates.example.com" {
+			t.Fatalf("unexpected license for %s: %+v, err: %v", name, got, err)
+		}
+	}
+	bundle := makeBundleTarGz(t, []struct{ name, content string }{
+		{"bundle/cluster-resources/configmaps/other.json", configmap},
+		{"bundle/cluster-resources/license.json.bak", license},
+		{"bundle/logs/cluster-resources/license.json", license},
+	})
+	got, err := extractBundleLicense(bundle)
+	if err != nil || got.Endpoint != "" || got.AppSlug != "other" {
+		t.Fatalf("unexpected fallback license: %+v, err: %v", got, err)
+	}
+}
+
 func TestExtractLicenseFromBundle_FallsBackToConfigmap(t *testing.T) {
 	// No license.json — should fall back to configmap scan.
 	configmapContent := `{

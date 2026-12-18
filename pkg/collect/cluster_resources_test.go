@@ -2,17 +2,26 @@ package collect
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"reflect"
 	"testing"
 
+	kotsv1beta2 "github.com/replicatedhq/kotskinds/apis/kots/v1beta2"
+	kotscrypto "github.com/replicatedhq/kotskinds/pkg/crypto"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/client/troubleshootclientset/scheme"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	certificatesv1 "k8s.io/api/certificates/v1"
 	v1 "k8s.io/api/coordination/v1"
@@ -33,6 +42,81 @@ import (
 
 func init() {
 	apixfake.AddToScheme(scheme.Scheme)
+}
+
+func TestReplicatedLicense(t *testing.T) {
+	signed := signedTestLicense(t)
+	const verified = `{"licenseID":"license-id","appSlug":"my-app","endpoint":"https://updates.example.com"}`
+	const legacy = `{"licenseID":"license-id","appSlug":"my-app"}`
+	for _, tt := range []struct {
+		name, endpoint string
+		signature      []byte
+		want           string
+	}{
+		{"signed", signed.Spec.Endpoint, signed.Spec.Signature, verified},
+		{"modified outer endpoint", "https://other.example.com", signed.Spec.Signature, verified},
+		{"invalid signature", signed.Spec.Endpoint, []byte("invalid"), legacy},
+		{"missing endpoint", "", nil, legacy},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			license := signed
+			license.Spec.Endpoint = tt.endpoint
+			license.Spec.Signature = tt.signature
+			raw, err := json.Marshal(license)
+			require.NoError(t, err)
+			config, err := yaml.Marshal(map[string]string{"license": string(raw)})
+			require.NoError(t, err)
+			client := testclient.NewClientset(&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "replicated", Namespace: "app"},
+				Data:       map[string][]byte{"config.yaml": config},
+			})
+
+			data, err := replicatedLicense(t.Context(), client, []string{"other", "app"})
+			require.NoError(t, err)
+			require.JSONEq(t, tt.want, string(data))
+		})
+	}
+}
+
+// Sign synthetic license data so the test doesn't need a customer license.
+func signedTestLicense(t *testing.T) kotsv1beta2.License {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	public := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	require.NoError(t, kotscrypto.SetCustomPublicKeyRSA(string(public)))
+	t.Cleanup(kotscrypto.ResetCustomPublicKeyRSA)
+
+	sign := func(data []byte) []byte {
+		sum := sha256.Sum256(data)
+		sig, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, sum[:], nil)
+		require.NoError(t, err)
+		return sig
+	}
+	marshal := func(v any) []byte {
+		data, err := json.Marshal(v)
+		require.NoError(t, err)
+		return data
+	}
+	license := kotsv1beta2.License{
+		TypeMeta: metav1.TypeMeta{APIVersion: "kots.io/v1beta2", Kind: "License"},
+		Spec: kotsv1beta2.LicenseSpec{
+			LicenseID: "license-id", AppSlug: "my-app", Endpoint: "https://updates.example.com",
+			CustomerName: "excluded from bundle metadata",
+		},
+	}
+	data := marshal(license)
+	license.Spec.Signature = marshal(kotscrypto.OuterSignature{
+		LicenseData: data,
+		InnerSignature: marshal(kotscrypto.InnerSignature{
+			PublicKey:          string(public),
+			V2KeySignature:     marshal(kotscrypto.KeySignature{Signature: sign(public)}),
+			V2LicenseSignature: sign(data),
+		}),
+	})
+	return license
 }
 
 func TestImagePullSecrets(t *testing.T) {
