@@ -1,0 +1,30 @@
+pkg/supportbundle/supportbundle.go
+  s_7baa657f8517a9::t_1c91c05b846370 58-60
+pkg/collect/cluster_resources_test.go
+  s_7baa657f8517a9::t_fa4cd9052a5ee9 23,66,70-79,103,109,111-128,162-164,166-179
+  s_7baa657f8517a9::t_9443deb52459eb 67-69,102,110,140,161,165
+pkg/supportbundle/upload_test.go
+  s_7baa657f8517a9::t_9443deb52459eb 112-119
+pkg/collect/cluster_resources.go
+  s_7baa657f8517a9::t_1c91c05b846370 108,112-125,128,461,2388,2404,2410
+pkg/supportbundle/collect.go
+  s_7baa657f8517a9::t_1c91c05b846370 174
+cmd/troubleshoot/cli/run.go
+  s_7baa657f8517a9::t_1c91c05b846370 211-217,219,264-265
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "114b52d9e4320f17d91528e3fe11c6f148e079b6",
+  "prompts": {},
+  "sessions": {
+    "s_7baa657f8517a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28a5f-b0c4-74c1-b53a-db4a5d4a6525",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
