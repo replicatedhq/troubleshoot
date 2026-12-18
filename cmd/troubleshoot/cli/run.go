@@ -208,7 +208,15 @@ func runTroubleshoot(v *viper.Viper, args []string) error {
 		return errors.Wrap(err, "invalid metadata flag")
 	}
 
+	autoUpload := v.GetBool("auto-upload")
+	var uploadLicense collect.LicenseSelector
+	if autoUpload {
+		uploadLicense.LicenseID = v.GetString("license-id")
+		uploadLicense.AppSlug = v.GetString("app-slug")
+	}
+
 	createOpts := supportbundle.SupportBundleCreateOpts{
+		LicenseSelector:                 uploadLicense,
 		CollectorProgressCallback:       collectorCB,
 		CollectWithoutPermissions:       v.GetBool("collect-without-permissions"),
 		RemoteHostCollectTimeoutSeconds: v.GetInt("remote-host-collect-timeout"),
@@ -253,18 +261,8 @@ func runTroubleshoot(v *viper.Viper, args []string) error {
 	}
 
 	// Attempt auto-upload before any early returns
-	if v.GetBool("auto-upload") && !response.FileUploaded {
-		licenseID := v.GetString("license-id")
-		appSlug := v.GetString("app-slug")
-		uploadDomain := v.GetString("upload-domain")
-
-		targetDomain := uploadDomain
-		if targetDomain == "" {
-			targetDomain = "replicated.app"
-		}
-
-		fmt.Fprintf(os.Stderr, "Auto-uploading bundle to %s...\n", targetDomain)
-		if err := supportbundle.UploadBundleAutoDetect(response.ArchivePath, licenseID, appSlug, uploadDomain); err != nil {
+	if autoUpload && !response.FileUploaded {
+		if err := response.Upload(uploadLicense.LicenseID, uploadLicense.AppSlug, v.GetString("upload-domain")); err != nil {
 			fmt.Fprintf(os.Stderr, "Auto-upload failed: %v\n", err)
 			fmt.Fprintf(os.Stderr, "You can manually upload the bundle using: support-bundle upload %s\n", response.ArchivePath)
 		} else {
@@ -299,7 +297,7 @@ the %s Admin Console to begin analysis.`
 		fmt.Printf("\r%s\r", cursor.ClearEntireLine())
 	}
 	if response.FileUploaded {
-		fmt.Printf("A support bundle has been created and uploaded to replicated.app for analysis.\n")
+		fmt.Printf("A support bundle has been created and uploaded for analysis.\n")
 		fmt.Printf("A copy of this support bundle was written to the current directory, named %q\n", response.ArchivePath)
 	} else {
 		fmt.Printf("A support bundle has been created in the current directory named %q\n", response.ArchivePath)

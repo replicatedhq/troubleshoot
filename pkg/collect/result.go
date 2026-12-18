@@ -352,11 +352,15 @@ func (r CollectorResult) ArchiveBundle(bundlePath string, outputFilename string)
 	}
 	defer fileWriter.Close()
 
-	gzipWriter := gzip.NewWriter(fileWriter)
-	defer gzipWriter.Close()
+	return r.WriteArchive(bundlePath, fileWriter)
+}
+
+// WriteArchive writes the compressed archive to dst, allowing callers to
+// fingerprint the exact bytes written without reading a large bundle twice.
+func (r CollectorResult) WriteArchive(bundlePath string, dst io.Writer) error {
+	gzipWriter := gzip.NewWriter(dst)
 
 	tarWriter := tar.NewWriter(gzipWriter)
-	defer tarWriter.Close()
 
 	for relativeName := range r {
 		filename := filepath.Join(bundlePath, relativeName)
@@ -443,7 +447,10 @@ func (r CollectorResult) ArchiveBundle(bundlePath string, outputFilename string)
 		}
 	}
 
-	return nil
+	if err := tarWriter.Close(); err != nil {
+		return errors.Wrap(err, "failed to finalize tar archive")
+	}
+	return gzipWriter.Close()
 }
 
 // CollectorResultFromBundle creates a CollectorResult from a bundle directory

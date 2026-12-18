@@ -14,6 +14,7 @@ import (
 	cursor "github.com/ahmetalpbalkan/go-cursor"
 	"github.com/fatih/color"
 	"github.com/pkg/errors"
+	"github.com/replicatedhq/troubleshoot/internal/clusterresources"
 	"github.com/replicatedhq/troubleshoot/internal/traces"
 	"github.com/replicatedhq/troubleshoot/internal/util"
 	analyzer "github.com/replicatedhq/troubleshoot/pkg/analyze"
@@ -54,12 +55,16 @@ type SupportBundleCreateOpts struct {
 	TokenizationStats   bool   // Include detailed tokenization statistics
 
 	UserMetadata map[string]string // User-provided key=value metadata pairs
+
+	// LicenseSelector selects the SDK license to include for auto-upload.
+	LicenseSelector collect.LicenseSelector
 }
 
 type SupportBundleResponse struct {
 	AnalyzerResults []*analyzer.AnalyzeResult
 	ArchivePath     string
 	FileUploaded    bool
+	uploadProof     uploadFingerprint
 
 	// Phase 4: Tokenization response data
 	TokenizationEnabled bool                   // Whether tokenization was used
@@ -154,6 +159,7 @@ func CollectSupportBundleFromSpec(
 	// If both host and in cluster collectors fail, the errors will be wrapped
 	collectorsErrs := []string{}
 	var files, hostFiles collect.CollectorResult
+	var license clusterresources.License
 
 	if spec.HostCollectors != nil {
 		// Run host collectors
@@ -165,7 +171,7 @@ func CollectSupportBundleFromSpec(
 
 	if spec.Collectors != nil {
 		// Run collectors
-		files, err = runCollectors(ctx, spec.Collectors, bundlePath, opts)
+		files, license, err = runCollectors(ctx, spec.Collectors, bundlePath, opts)
 		if err != nil {
 			collectorsErrs = append(collectorsErrs, fmt.Sprintf("failed to run collectors: %s", err))
 		}
@@ -262,7 +268,7 @@ func CollectSupportBundleFromSpec(
 	}
 
 	// Archive Support Bundle
-	if err := result.ArchiveBundle(bundlePath, filename); err != nil {
+	if err := resultsResponse.archive(result, bundlePath, license, opts.FromCLI); err != nil {
 		return nil, errors.Wrap(err, "create bundle file")
 	}
 
