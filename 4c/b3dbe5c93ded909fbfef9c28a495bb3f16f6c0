@@ -1,0 +1,31 @@
+pkg/supportbundle/upload.go
+  s_7baa657f8517a9::t_56f9639e509cab 90,110,113-114
+  s_7baa657f8517a9::t_4fc5abf6cadf8d 111-112
+pkg/collect/cluster_resources_test.go
+  s_7baa657f8517a9::t_b36c3465854d4a 110-111,113-116,126-130
+  s_7baa657f8517a9::t_ab83c42ee6ddb4 112,133
+pkg/collect/cluster_resources.go
+  s_7baa657f8517a9::t_56f9639e509cab 112-113,119-120,2391,2407,2410-2420,2423-2426
+pkg/supportbundle/extract_license.go
+  s_7baa657f8517a9::t_56f9639e509cab 74-75
+pkg/supportbundle/upload_test.go
+  s_7baa657f8517a9::t_b36c3465854d4a 160-161,163-166,168-171,173-176,178-180
+  s_7baa657f8517a9::t_ab83c42ee6ddb4 64-65,156,158-159
+  s_7baa657f8517a9::t_d20894fc7e2805 157,162,167,172,177
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4cb3dbe5c93ded909fbfef9c28a495bb3f16f6c0",
+  "prompts": {},
+  "sessions": {
+    "s_7baa657f8517a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28a5f-b0c4-74c1-b53a-db4a5d4a6525",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
