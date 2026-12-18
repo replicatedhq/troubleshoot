@@ -87,8 +87,7 @@ func uploadBundle(bundlePath, providedLicenseID, providedAppSlug, uploadDomain s
 
 	digest := sha256.New()
 	src := io.TeeReader(file, digest)
-	// During auto-upload, the ConfigMap fallback must match the same flags
-	// as the SDK license. Manual uploads retain independent flag overrides.
+	// Only auto-upload filters ConfigMap credentials by the requested ID or slug.
 	var selector collect.LicenseSelector
 	if collected != nil {
 		selector = collect.LicenseSelector{LicenseID: providedLicenseID, AppSlug: providedAppSlug}
@@ -107,11 +106,12 @@ func uploadBundle(bundlePath, providedLicenseID, providedAppSlug, uploadDomain s
 		return errors.New("could not determine app slug from bundle. Please provide --app-slug")
 	}
 
-	// An archive must never direct a different, caller-supplied credential
-	// to its own host. Preserve the original destination for that case.
 	domain := cmp.Or(uploadDomain, defaultUploadDomain)
-	if uploadDomain == "" && licenseID == license.LicenseID {
-		if license.Endpoint != "" {
+	if uploadDomain == "" {
+		// A fallback can fill in a missing flag. To use the license host, the ID
+		// must match. Auto-upload with only --app-slug also requires a slug match.
+		matched := licenseID == license.LicenseID && selector.Matches(license.LicenseID, license.AppSlug)
+		if matched && license.Endpoint != "" {
 			domain, err = licenseUploadDomain(license.Endpoint)
 			if err != nil {
 				return err

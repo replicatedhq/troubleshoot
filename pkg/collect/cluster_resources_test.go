@@ -107,7 +107,13 @@ func TestReplicatedLicense(t *testing.T) {
 	}
 
 	second := clusterresources.License{LicenseID: "other-id", AppSlug: "other-app", Endpoint: "https://other.example.com"}
-	client := testclient.NewClientset(secret(t, "alpha", signed), secret(t, "beta", signLicense(second)))
+	third := clusterresources.License{LicenseID: "third-id", AppSlug: second.AppSlug, Endpoint: "https://third.example.com"}
+	client := testclient.NewClientset(
+		secret(t, "incomplete", kotsv1beta2.License{Spec: kotsv1beta2.LicenseSpec{LicenseID: "incomplete"}}),
+		secret(t, "alpha", signed),
+		secret(t, "beta", signLicense(second)),
+		secret(t, "gamma", signLicense(third)),
+	)
 	for _, tt := range []struct {
 		name     string
 		selector LicenseSelector
@@ -117,11 +123,14 @@ func TestReplicatedLicense(t *testing.T) {
 		{"ID selects later namespace", LicenseSelector{LicenseID: second.LicenseID}, second},
 		{"slug selects later namespace", LicenseSelector{AppSlug: second.AppSlug}, second},
 		{"ID takes precedence over slug", LicenseSelector{LicenseID: second.LicenseID, AppSlug: first.AppSlug}, second},
-		{"unknown ID does not match by slug", LicenseSelector{LicenseID: "unknown", AppSlug: first.AppSlug}, clusterresources.License{}},
-		{"unknown slug excludes unrelated licenses", LicenseSelector{AppSlug: "unknown"}, clusterresources.License{}},
+		{"later ID wins over same slug", LicenseSelector{LicenseID: third.LicenseID, AppSlug: second.AppSlug}, third},
+		{"unknown ID falls back to first matching slug", LicenseSelector{LicenseID: "unknown", AppSlug: second.AppSlug}, second},
+		{"unknown ID falls back to first license", LicenseSelector{LicenseID: "unknown"}, first},
+		{"unknown slug falls back to first license", LicenseSelector{AppSlug: "unknown"}, first},
+		{"neither matches", LicenseSelector{LicenseID: "unknown", AppSlug: "unknown"}, first},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := replicatedLicense(t.Context(), client, []string{"alpha", "beta"}, tt.selector)
+			got := replicatedLicense(t.Context(), client, []string{"missing", "incomplete", "alpha", "beta", "gamma"}, tt.selector)
 			require.Equal(t, tt.want, got)
 		})
 	}

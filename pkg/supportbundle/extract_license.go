@@ -71,8 +71,8 @@ func readBundleLicense(src io.Reader, selector collect.LicenseSelector) (cluster
 		if name == licensePath || (root != "" && root != ".." && relative == licensePath) {
 			var license clusterresources.License
 			content, err := io.ReadAll(tarReader)
-			if err == nil && json.Unmarshal(content, &license) == nil && license.LicenseID != "" && license.AppSlug != "" &&
-				selector.Matches(license.LicenseID, license.AppSlug) {
+			// The collector already selected this license, including any fallback.
+			if err == nil && json.Unmarshal(content, &license) == nil && license.LicenseID != "" && license.AppSlug != "" {
 				fromLicense = license
 			}
 			continue

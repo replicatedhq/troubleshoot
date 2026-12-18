@@ -109,14 +109,15 @@ func (c *CollectClusterResources) Collect(progressChan chan<- interface{}) (Coll
 	return result, err
 }
 
-// LicenseSelector selects a Replicated SDK license across the collected namespaces.
-// LicenseID takes precedence over AppSlug. The zero value selects the first usable license.
+// LicenseSelector prefers an exact license ID, then a matching app slug,
+// then the first usable SDK license across the collected namespaces.
 type LicenseSelector struct {
 	LicenseID string
 	AppSlug   string
 }
 
-// Matches reports whether the candidate satisfies the caller's upload flags.
+// Matches reports whether the license matches the ID, or the slug if no ID
+// was requested. With neither flag, the first usable license matches.
 func (s LicenseSelector) Matches(licenseID, appSlug string) bool {
 	if s.LicenseID != "" {
 		return licenseID == s.LicenseID
@@ -2387,6 +2388,7 @@ func storeCustomResource(name string, objects any, m map[string][]byte) error {
 
 // replicatedLicense collects upload metadata from the Replicated SDK's Secret.
 func replicatedLicense(ctx context.Context, client kubernetes.Interface, namespaces []string, selector LicenseSelector) clusterresources.License {
+	var first, slugMatch clusterresources.License
 	for _, namespace := range namespaces {
 		secret, err := client.CoreV1().Secrets(namespace).Get(ctx, "replicated", metav1.GetOptions{})
 		if err != nil {
@@ -2402,14 +2404,26 @@ func replicatedLicense(ctx context.Context, client kubernetes.Interface, namespa
 		}
 
 		license := bundleLicenseMetadata([]byte(config.License))
-		if license.LicenseID == "" || license.AppSlug == "" || !selector.Matches(license.LicenseID, license.AppSlug) {
+		if license.LicenseID == "" || license.AppSlug == "" {
 			continue
 		}
-		return license
+		if selector.Matches(license.LicenseID, license.AppSlug) {
+			return license
+		}
+
+		// Keep the first of each fallback while looking for a better match.
+		if first.LicenseID == "" {
+			first = license
+		}
+		if slugMatch.LicenseID == "" && license.AppSlug == selector.AppSlug {
+			slugMatch = license
+		}
 	}
 
-	// Never pair a caller's selection with an unrelated SDK license.
-	return clusterresources.License{}
+	if slugMatch.LicenseID != "" {
+		return slugMatch
+	}
+	return first
 }
 
 func bundleLicenseMetadata(raw []byte) clusterresources.License {

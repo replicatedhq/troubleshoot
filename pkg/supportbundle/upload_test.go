@@ -61,6 +61,8 @@ func TestUploadRejectsOverwrittenLicense(t *testing.T) {
 		require.ErrorContains(t, response.Upload(id, "", ""), "--upload-domain")
 		require.ErrorContains(t, UploadBundleAutoDetect(bundle, id, "", ""), "--upload-domain")
 	}
+	// Using a fallback slug must still verify the original collection.
+	require.ErrorContains(t, response.Upload("other-id", "", ""), "--upload-domain")
 }
 
 func TestUploadDoesNotReuseVerificationForAnotherBundle(t *testing.T) {
@@ -150,6 +152,31 @@ func TestUploadBundleAutoDetect(t *testing.T) {
 		{
 			name: "auto-upload with matching slug", metadata: vendor, appSlug: "my-app", verified: true, auto: true,
 			wantDomain: "updates.example.com:8443", wantID: "bundle-id", wantSlug: "my-app",
+		},
+		{
+			name:     "auto-upload with matching ID and explicit slug",
+			metadata: vendor, licenseID: "bundle-id", appSlug: "override", verified: true, auto: true,
+			wantDomain: "updates.example.com:8443", wantID: "bundle-id", wantSlug: "override",
+		},
+		{
+			name:     "auto-upload with unknown ID uses fallback slug and default host",
+			metadata: vendor, licenseID: "other-id", verified: true, auto: true,
+			wantDomain: "replicated.app", wantID: "other-id", wantSlug: "my-app",
+		},
+		{
+			name:     "auto-upload slug match cannot direct a different ID to the license host",
+			metadata: vendor, licenseID: "other-id", appSlug: "my-app", verified: true, auto: true,
+			wantDomain: "replicated.app", wantID: "other-id", wantSlug: "my-app",
+		},
+		{
+			name:     "auto-upload with unknown slug uses fallback ID and default host",
+			metadata: vendor, appSlug: "other-app", verified: true, auto: true,
+			wantDomain: "replicated.app", wantID: "bundle-id", wantSlug: "other-app",
+		},
+		{
+			name:     "auto-upload honors explicit host with fallback slug",
+			metadata: vendor, licenseID: "other-id", override: "allowed.example.com", verified: true, auto: true,
+			wantDomain: "allowed.example.com", wantID: "other-id", wantSlug: "my-app",
 		},
 		{name: "unsigned metadata", metadata: vendor, wantErr: "--upload-domain"},
 		{name: "matching ID does not authorize the host", metadata: vendor, licenseID: "bundle-id", wantErr: "--upload-domain"},
