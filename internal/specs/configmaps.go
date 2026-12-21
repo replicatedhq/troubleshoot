@@ -23,7 +23,12 @@ func LoadFromConfigMap(ctx context.Context, client kubernetes.Interface, ns stri
 }
 
 func LoadFromConfigMapMatchingLabel(ctx context.Context, client kubernetes.Interface, label string, ns string, key string) ([]string, error) {
-	var configMapMatchingKey []string
+	specs, err := discoverConfigMaps(ctx, client, label, ns, key)
+	return specs.documents(), err
+}
+
+func discoverConfigMaps(ctx context.Context, client kubernetes.Interface, label string, ns string, key string) (clusterSpecs, error) {
+	var configMapMatchingKey clusterSpecs
 
 	configMaps, err := client.CoreV1().ConfigMaps(ns).List(ctx, metav1.ListOptions{LabelSelector: label})
 	if err != nil {
@@ -39,7 +44,10 @@ func LoadFromConfigMapMatchingLabel(ctx context.Context, client kubernetes.Inter
 		klog.V(1).InfoS("Loaded spec from config map", "name", configMap.Name,
 			"namespace", configMap.Namespace, "data key", key, "label selector", label,
 		)
-		configMapMatchingKey = append(configMapMatchingKey, string(spec))
+		configMapMatchingKey = append(configMapMatchingKey, clusterSpec{
+			source: "configmap/" + configMap.Namespace + "/" + configMap.Name + "/" + key,
+			raw:    spec,
+		})
 	}
 
 	return configMapMatchingKey, nil

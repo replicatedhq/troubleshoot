@@ -16,6 +16,7 @@ import (
 	"github.com/fatih/color"
 	"github.com/pkg/errors"
 	"github.com/replicatedhq/troubleshoot/internal/util"
+	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/k8sutil"
 	"github.com/replicatedhq/troubleshoot/pkg/loader"
@@ -268,20 +269,11 @@ func loadFromCLIArgs(ctx context.Context, client kubernetes.Interface, args []st
 	if vp.GetBool("load-cluster-specs") {
 		clusterKinds, err := LoadFromCluster(ctx, client, vp.GetStringSlice("selector"), vp.GetString("namespace"))
 		if err != nil {
-			if kinds.IsEmpty() {
+			if kinds.IsEmpty() || errors.Is(err, loader.ErrInvalidRedactor) {
 				return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
 			}
 			fmt.Println(color.YellowString("failed to load specs from cluster: %v\n", err))
 		} else {
-			// Label discovery can span namespaces. A discovered spec can add
-			// protection, but only an explicitly supplied spec may reduce it.
-			for i := range clusterKinds.RedactorsV1Beta2 {
-				spec := &clusterKinds.RedactorsV1Beta2[i].Spec
-				if spec.BuiltinRedactors != nil && len(spec.BuiltinRedactors.ExcludeFiles) > 0 {
-					klog.Warning("Ignoring builtinRedactors.excludeFiles from a discovered Redactor. Pass the reviewed spec explicitly with --redactors to enable exclusions.")
-					spec.BuiltinRedactors = nil
-				}
-			}
 			kinds.Add(clusterKinds)
 		}
 	}
@@ -355,6 +347,23 @@ func downloadFromHttpURL(ctx context.Context, url string, headers map[string]str
 	return string(body), nil
 }
 
+// Keep the Kubernetes resource and data key with the YAML until we know
+// which discovered Redactors supply exclusions. A key can hold multiple specs.
+type clusterSpec struct {
+	source string
+	raw    string
+}
+
+type clusterSpecs []clusterSpec
+
+func (specs clusterSpecs) documents() []string {
+	var docs []string
+	for _, spec := range specs {
+		docs = append(docs, spec.raw)
+	}
+	return docs
+}
+
 // LoadFromCluster loads troubleshoot specs from the cluster based on the provided labels.
 // By default this will be troubleshoot.io/kind=support-bundle and troubleshoot.sh/kind=support-bundle
 // labels. We search for secrets and configmaps with the label selector and extract the raw data.
@@ -417,7 +426,7 @@ func LoadFromCluster(ctx context.Context, client kubernetes.Interface, selectors
 		}
 	}
 
-	var rawSpecs []string
+	var discovered clusterSpecs
 
 	parsedSelectorStrings, err := SplitTroubleshootSecretLabelSelector(ctx, parsedSelector)
 	if err != nil {
@@ -429,7 +438,7 @@ func LoadFromCluster(ctx context.Context, client kubernetes.Interface, selectors
 		klog.V(1).Infof("Search specs from [%q] namespace using %q selector", strings.Join(namespaces, ", "), parsedSelectorString)
 		for _, ns := range namespaces {
 			for _, key := range []string{constants.SupportBundleKey, constants.PreflightKey, constants.RedactorKey} {
-				specs, err := LoadFromSecretMatchingLabel(ctx, client, parsedSelectorString, ns, key)
+				specs, err := discoverSecrets(ctx, client, parsedSelectorString, ns, key)
 				if err != nil {
 					if !k8serrors.IsForbidden(err) {
 						klog.Errorf("failed to load support bundle spec from secrets: %s", err)
@@ -437,9 +446,9 @@ func LoadFromCluster(ctx context.Context, client kubernetes.Interface, selectors
 						klog.Warningf("Reading secrets from %q namespace forbidden", ns)
 					}
 				}
-				rawSpecs = append(rawSpecs, specs...)
+				discovered = append(discovered, specs...)
 
-				specs, err = LoadFromConfigMapMatchingLabel(ctx, client, parsedSelectorString, ns, key)
+				specs, err = discoverConfigMaps(ctx, client, parsedSelectorString, ns, key)
 				if err != nil {
 					if !k8serrors.IsForbidden(err) {
 						klog.Errorf("failed to load support bundle spec from configmap: %s", err)
@@ -447,17 +456,55 @@ func LoadFromCluster(ctx context.Context, client kubernetes.Interface, selectors
 						klog.Warningf("Reading configmaps from %q namespace forbidden", ns)
 					}
 				}
-				rawSpecs = append(rawSpecs, specs...)
+				discovered = append(discovered, specs...)
 			}
 		}
 	}
 
-	// Load troubleshoot specs from the raw specs
-	return loader.LoadSpecs(ctx, loader.LoadOptions{
-		RawSpecs:  rawSpecs,
+	return discovered.load(ctx, client, ns, os.Stderr)
+}
+
+func (specs clusterSpecs) load(ctx context.Context, client kubernetes.Interface, ns string, warnings io.Writer) (*loader.TroubleshootKinds, error) {
+	kinds, err := loader.LoadSpecs(ctx, loader.LoadOptions{
+		RawSpecs:  specs.documents(),
 		Client:    client,
 		Namespace: ns,
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Discovery is best effort. When built-ins are excluded, decode the original
+	// Redactors strictly so a malformed custom rule cannot silently disappear.
+	if !slices.ContainsFunc(kinds.RedactorsV1Beta2, hasExclusions) {
+		return kinds, nil
+	}
+	kinds.RedactorsV1Beta2 = nil
+	for _, spec := range specs {
+		rules, err := loader.LoadRedactors(spec.raw)
+		if err != nil {
+			return nil, errors.Wrap(err, spec.source)
+		}
+		for i, rule := range rules.RedactorsV1Beta2 {
+			if !hasExclusions(rule) {
+				continue
+			}
+			name := fmt.Sprintf("#%d", i+1)
+			if rule.Name != "" {
+				name = fmt.Sprintf("%q", rule.Name)
+			}
+			// Use the collection progress prefix for Embedded Cluster and stderr
+			// so the warning is visible without verbose logging or changing dry-run YAML.
+			fmt.Fprintf(warnings, "Collecting support bundle: Warning: discovered Redactor %s in %s sets builtinRedactors.excludeFiles. Matching files skip built-in redaction.\n", name, spec.source)
+		}
+		kinds.Add(rules)
+	}
+	return kinds, nil
+}
+
+func hasExclusions(rule troubleshootv1beta2.Redactor) bool {
+	b := rule.Spec.BuiltinRedactors
+	return b != nil && len(b.ExcludeFiles) > 0
 }
 
 // LoadAdditionalSpecFromURIs loads additional specs from the URIs provided in the kinds.

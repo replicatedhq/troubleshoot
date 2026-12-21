@@ -490,7 +490,7 @@ spec:
 	}
 }
 
-func TestBuiltinExclusionsRequireExplicitSpec(t *testing.T) {
+func TestDiscoveredRedactorExclusions(t *testing.T) {
 	const spec = `apiVersion: troubleshoot.sh/v1beta2
 kind: Redactor
 spec:
@@ -499,27 +499,79 @@ spec:
   redactors:
     - removals: {values: [clientID]}
 `
-	client := testclient.NewSimpleClientset(&corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "rules", Namespace: "app",
-			Labels: map[string]string{"troubleshoot.sh/kind": "support-bundle"},
-		},
-		Data: map[string]string{"redactor-spec": spec},
-	})
+	meta := metav1.ObjectMeta{
+		Name: "rules", Namespace: "app",
+		Labels: map[string]string{"troubleshoot.sh/kind": "support-bundle"},
+	}
 	vp := viper.New()
 	vp.Set("namespace", "app")
 	vp.Set("selector", []string{"troubleshoot.sh/kind=support-bundle"})
 	vp.Set("load-cluster-specs", true)
-	got, err := LoadFromCLIArgs(context.Background(), client, nil, vp)
-	require.NoError(t, err)
-	require.Len(t, got.RedactorsV1Beta2, 1)
-	require.Nil(t, got.RedactorsV1Beta2[0].Spec.BuiltinRedactors)
-	require.Len(t, got.RedactorsV1Beta2[0].Spec.Redactors, 1)
+	for name, obj := range map[string]runtime.Object{
+		"Secret":    &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{constants.RedactorKey: []byte(spec)}},
+		"ConfigMap": &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{constants.RedactorKey: spec}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := testclient.NewSimpleClientset(obj)
+			got, err := LoadFromCLIArgs(t.Context(), client, nil, vp)
+			require.NoError(t, err)
+			rules, err := got.MergedRedactor()
+			require.NoError(t, err)
+			require.NotNil(t, rules)
+			require.Equal(t, &troubleshootv1beta2.BuiltinRedactors{ExcludeFiles: []string{"logs/*.log"}}, rules.Spec.BuiltinRedactors)
+			require.Len(t, rules.Spec.Redactors, 1)
+			require.Equal(t, []string{"clientID"}, rules.Spec.Redactors[0].Removals.Values)
+		})
+	}
+}
 
-	vp.Set("load-cluster-specs", false)
-	got, err = LoadFromCLIArgs(context.Background(), client, []string{"configmap/app/rules/redactor-spec"}, vp)
+func TestDiscoveredExclusionWarnings(t *testing.T) {
+	const header = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\n"
+	const custom = header + "metadata: {name: custom-only}\nspec: {redactors: [{removals: {values: [private-value]}}]}\n"
+	const exclusion = "spec: {builtinRedactors: {excludeFiles: ['private-path/*.log']}}\n"
+	meta := metav1.ObjectMeta{Name: "rules", Namespace: "app", Labels: map[string]string{"troubleshoot.sh/kind": "support-bundle"}}
+	client := testclient.NewSimpleClientset(
+		&corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{
+			constants.RedactorKey: []byte(custom + "---\n" + header + exclusion),
+		}},
+		&corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{
+			constants.SupportBundleKey: header + "metadata: {name: reviewed-logs}\n" + exclusion,
+		}},
+	)
+	const label = "troubleshoot.sh/kind=support-bundle"
+	secrets, err := discoverSecrets(t.Context(), client, label, "", constants.RedactorKey)
 	require.NoError(t, err)
-	require.Len(t, got.RedactorsV1Beta2, 1)
-	require.NotNil(t, got.RedactorsV1Beta2[0].Spec.BuiltinRedactors)
-	require.Equal(t, []string{"logs/*.log"}, got.RedactorsV1Beta2[0].Spec.BuiltinRedactors.ExcludeFiles)
+	configMaps, err := discoverConfigMaps(t.Context(), client, label, "", constants.SupportBundleKey)
+	require.NoError(t, err)
+	var warnings bytes.Buffer
+	_, err = append(secrets, configMaps...).load(t.Context(), client, "", &warnings)
+	require.NoError(t, err)
+	require.Equal(t, 2, strings.Count(warnings.String(), "Collecting support bundle: Warning: discovered Redactor"))
+	require.Contains(t, warnings.String(), "Redactor #2 in secret/app/rules/redactor-spec")
+	require.Contains(t, warnings.String(), `Redactor "reviewed-logs" in configmap/app/rules/support-bundle-spec`)
+	require.NotContains(t, warnings.String(), "custom-only")
+	require.NotContains(t, warnings.String(), "private-")
+}
+
+func TestDiscoveredExclusionsValidateCustomRules(t *testing.T) {
+	const header = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n"
+	const invalid = header + "  redactors: [{removals: {values: clientID}}]\n"
+	const exclusions = header + "  builtinRedactors: {excludeFiles: ['logs/*.log']}\n"
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: "rules", Namespace: "app", Labels: map[string]string{"troubleshoot.sh/kind": "support-bundle"},
+	}}
+	vp := viper.New()
+	vp.Set("namespace", "app")
+	vp.Set("selector", []string{"troubleshoot.sh/kind=support-bundle"})
+	vp.Set("load-cluster-specs", true)
+	// EC also passes a local spec. It must not hide errors in the discovered rules.
+	args := []string{testutils.ServeFromFilePath(t, "apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle\n")}
+	secret.Data = map[string][]byte{constants.RedactorKey: []byte(invalid)}
+	_, err := LoadFromCLIArgs(t.Context(), testclient.NewSimpleClientset(secret), args, vp)
+	require.NoError(t, err)
+
+	secret.Data[constants.RedactorKey] = []byte(exclusions + "---\n" + invalid)
+	_, err = LoadFromCLIArgs(t.Context(), testclient.NewSimpleClientset(secret), args, vp)
+	require.ErrorIs(t, err, loader.ErrInvalidRedactor)
+	require.NotContains(t, err.Error(), "clientID")
 }
