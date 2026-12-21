@@ -1,0 +1,33 @@
+internal/specs/specs.go
+  s_1666be699b84a8::t_41e15ed74b8c4e 496-498
+  s_1666be699b84a8::t_d2ac8200134351 350-366,429,441,449,451,459,464-467,469,479-490,492-495,500,503-507
+  s_1666be699b84a8::t_f4917e4afb3ca4 272,468,473-478,491,499,501-502
+  s_1666be699b84a8::t_b7e5d4bdcafc74 19
+internal/specs/secrets.go
+  s_1666be699b84a8::t_5b76e1cd707e70 22-27,43-46
+README.md
+  s_1666be699b84a8::t_b7e5d4bdcafc74 55-56
+internal/specs/specs_test.go
+  s_1666be699b84a8::t_16a01ef375f1d3 527,556-570,572-576
+  s_1666be699b84a8::t_89d6248ecbbdda 526,528-547,550-554
+  s_1666be699b84a8::t_22e14519e1d2a7 549
+  s_1666be699b84a8::t_3ecf531504541b 493,502-505,510-525
+internal/specs/configmaps.go
+  s_1666be699b84a8::t_5b76e1cd707e70 26-31,47-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "91b9c60f5ae4efb3a91a4ee4dc0fec452e673258",
+  "prompts": {},
+  "sessions": {
+    "s_1666be699b84a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a260c7-5148-79e3-babf-64b3bdf6fedd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
