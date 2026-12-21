@@ -168,6 +168,10 @@ func RedactResult(bundlePath string, input CollectorResult, additionalRedactors 
 
 // RedactResultWithPolicy redacts collected files using a validated bundle policy.
 func RedactResultWithPolicy(bundlePath string, input CollectorResult, policy redact.Policy) error {
+	return redactResult(bundlePath, input, policy, nil)
+}
+
+func redactResult(bundlePath string, input CollectorResult, policy redact.Policy, headers map[string]*tar.Header) error {
 	targets, err := redactionTargets(bundlePath, input, policy)
 	if err != nil {
 		return err
@@ -177,6 +181,10 @@ func RedactResultWithPolicy(bundlePath string, input CollectorResult, policy red
 	workers.SetLimit(maxConcurrentRedactors())
 	var memoryMu sync.Mutex
 	for file, target := range targets {
+		// Keep selectors written for the original archive name working.
+		if header := headers[file]; header != nil && header.Name != file {
+			target.aliases = append(target.aliases, header.Name)
+		}
 		workers.Go(func() error {
 			data, err := target.redactFile(bundlePath, file, policy)
 			if err != nil {
@@ -260,7 +268,7 @@ func (target redactionTarget) redactFile(bundlePath, file string, policy redact.
 		return nil, err
 	}
 	// A bundle-relative exclusion cannot opt out a same-named archive member.
-	if err := RedactResultWithPolicy(tmpDir, members, policy.WithoutExclusions()); err != nil {
+	if err := redactResult(tmpDir, members, policy.WithoutExclusions(), headers); err != nil {
 		return nil, err
 	}
 
@@ -290,9 +298,11 @@ func compressFiles(bundlePath string, result CollectorResult, tarHeaders map[str
 			return errors.Wrap(err, "failed to stat source file")
 		}
 
-		// Redaction may have changed the member size.
-		tarHeaders[subPath].Size = fileStat.Size()
-		if err := tw.WriteHeader(tarHeaders[subPath]); err != nil {
+		// Write the relative name and the size after redaction.
+		header := tarHeaders[subPath]
+		header.Name = subPath
+		header.Size = fileStat.Size()
+		if err := tw.WriteHeader(header); err != nil {
 			return errors.Wrap(err, "failed to write tar header")
 		}
 		fr, err := os.Open(srcFilename)
@@ -336,22 +346,37 @@ func decompressFile(dstDir string, tarFile io.Reader, filename string) (Collecto
 	tarHeaders := make(map[string]*tar.Header)
 	for {
 		header, err := tarReader.Next()
-		if err != nil {
-			if err != io.EOF {
-				return nil, nil, err
-			}
+		if err == io.EOF {
 			break
+		}
+		// With tarinsecurepath=0, Next returns the header alongside this
+		// error. Validate the relative name ourselves before extracting it.
+		if err != nil && err != tar.ErrInsecurePath {
+			return nil, nil, err
 		}
 		if !header.FileInfo().Mode().IsRegular() {
 			continue
 		}
-		if !filepath.IsLocal(header.Name) {
+		// KOTS app-version archives prefix each member with a single slash.
+		// Strip it before checking locality so /../ still fails validation.
+		name := strings.TrimPrefix(header.Name, "/")
+		if !filepath.IsLocal(name) {
 			return nil, nil, errors.New("archive member path is outside the bundle")
 		}
-		if err := result.SaveResult(dstDir, header.Name, tarReader); err != nil {
+		// Preserve exact repeats, but don't let distinct names overwrite the
+		// same file. Check the private extraction directory to catch aliases
+		// such as ./app.yaml and case differences on insensitive filesystems.
+		if prev := tarHeaders[name]; prev == nil || prev.Name != header.Name {
+			if _, err := os.Lstat(filepath.Join(dstDir, name)); err == nil {
+				return nil, nil, errors.New("conflicting archive member paths")
+			} else if !os.IsNotExist(err) {
+				return nil, nil, errors.Wrap(err, "failed to check archive member path")
+			}
+		}
+		if err := result.SaveResult(dstDir, name, tarReader); err != nil {
 			return nil, nil, errors.Wrap(err, "failed to extract archive member")
 		}
-		tarHeaders[header.Name] = header
+		tarHeaders[name] = header
 	}
 
 	return result, tarHeaders, nil
