@@ -194,6 +194,90 @@ func TestRedactResultArchive(t *testing.T) {
 	require.NoFileExists(t, "data.bin")
 }
 
+func TestRedactResultKOTSArchive(t *testing.T) {
+	t.Setenv("GODEBUG", "tarinsecurepath=0")
+	const name = "manifests/app.yaml"
+	for storage, dir := range map[string]string{"disk": t.TempDir(), "memory": ""} {
+		t.Run(storage, func(t *testing.T) {
+			t.Cleanup(redact.ResetRedactionList)
+			archive := buildTar(t, []tarEntry{
+				{name: "/manifests/", mode: 0755},
+				{name: "/" + name, mode: 0644, content: "password=original; legacy current"},
+			})
+			input := NewResult()
+			require.NoError(t, input.SaveResult(dir, "app.tar", bytes.NewReader(archive)))
+			require.NoError(t, RedactResult(dir, input, []*troubleshootv1beta2.Redact{
+				{FileSelector: troubleshootv1beta2.FileSelector{File: "/" + name}, Removals: troubleshootv1beta2.Removals{Values: []string{"legacy"}}},
+				{FileSelector: troubleshootv1beta2.FileSelector{File: name}, Removals: troubleshootv1beta2.Removals{Values: []string{"current"}}},
+			}))
+
+			f, err := input.GetReader(dir, "app.tar")
+			require.NoError(t, err)
+			defer f.Close()
+			r := tar.NewReader(f)
+			header, err := r.Next()
+			require.NoError(t, err)
+			require.Equal(t, name, header.Name)
+			got, err := io.ReadAll(r)
+			require.NoError(t, err)
+			require.Equal(t, "password=***HIDDEN***; ***HIDDEN*** ***HIDDEN***", string(got))
+			_, err = r.Next()
+			require.ErrorIs(t, err, io.EOF)
+		})
+	}
+}
+
+func TestDecompressFileRejectsNonLocalPaths(t *testing.T) {
+	for _, name := range []string{"../outside", "/../outside", "/dir/../../outside", "//server/file"} {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			dst := filepath.Join(parent, "bundle")
+			archive := buildTar(t, []tarEntry{{name: name, content: "data"}})
+			_, _, err := decompressFile(dst, bytes.NewReader(archive), "app.tar")
+			require.ErrorContains(t, err, "archive member path is outside the bundle")
+			require.NoFileExists(t, filepath.Join(parent, "outside"))
+		})
+	}
+}
+
+func TestDecompressFileRejectsConflictingPaths(t *testing.T) {
+	for _, name := range []string{"app.yaml", "./app.yaml", "dir/../app.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			archive := buildTar(t, []tarEntry{
+				{name: "/app.yaml", content: "first"},
+				{name: name, content: "second"},
+			})
+			dir := t.TempDir()
+			_, _, err := decompressFile(dir, bytes.NewReader(archive), "app.tar")
+			require.ErrorContains(t, err, "conflicting archive member paths")
+			got, err := os.ReadFile(filepath.Join(dir, "app.yaml"))
+			require.NoError(t, err)
+			require.Equal(t, "first", string(got))
+		})
+	}
+}
+
+func TestDecompressFileCaseSensitivity(t *testing.T) {
+	dir := t.TempDir()
+	archive := buildTar(t, []tarEntry{
+		{name: "/App.yaml", content: "first"},
+		{name: "app.yaml", content: "second"},
+	})
+	_, _, extractErr := decompressFile(dir, bytes.NewReader(archive), "app.tar")
+	first, err := os.Stat(filepath.Join(dir, "App.yaml"))
+	require.NoError(t, err)
+	second, err := os.Stat(filepath.Join(dir, "app.yaml"))
+	require.NoError(t, err)
+	if os.SameFile(first, second) {
+		require.ErrorContains(t, extractErr, "conflicting archive member paths")
+	} else {
+		require.NoError(t, extractErr)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "App.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "first", string(got))
+}
+
 func checkArchive(t *testing.T, dir, file string, exclude bool) {
 	t.Helper()
 	t.Cleanup(redact.ResetRedactionList)
