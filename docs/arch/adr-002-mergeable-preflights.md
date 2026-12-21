@@ -1,8 +1,8 @@
 # ADR 002: Mergeable preflight specs
 
-When the `preflight` binary, or pacakge, is called, it supports only one spec definition at a time.
+When the `preflight` binary, or package, is called, it supports only one spec definition at a time.
 
-Recent changes in Troubleshoot allow the `support-bundle` binary to be called with multiple specs at a time.  This allows cluster components to contribute independant Troubleshoot specs for their scope, and have Troubleshoot assemble them at run time.
+Recent changes in Troubleshoot allow the `support-bundle` binary to be called with multiple specs at a time.  This allows cluster components to contribute independent Troubleshoot specs for their scope, and have Troubleshoot assemble them at run time.
 
 Tools such as kURL have components which are maintained with a degree of separation to one another.  It would be helpful to the maintainers of such projects to be able to call `preflight` specifying a number of specs at runtime, allowing Troubleshoot to assemble them into one spec for collection/analysis.
 
@@ -23,7 +23,7 @@ Proposed
 There are no backward compatibility consequences or breaking changes in this proposal.
 
 The project benefits:
-* Folks maintaining kURL add-ons can contribute unique preflight specs for their add-on (and the same for other projects simlarly structured)
+* Folks maintaining kURL add-ons can contribute unique preflight specs for their add-on (and the same for other projects similarly structured)
 * Folks using `preflight` from the CLI without other applications (e.g. for a Helm install) are able to specify a list of preflights for their application rather than having to assemble one spec for each environment.
 
 ## Design notes
