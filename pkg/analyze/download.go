@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 
@@ -125,6 +126,13 @@ func downloadTroubleshootBundle(bundleURL string, destDir string) error {
 		}
 		defer f.Close()
 		return ExtractTroubleshootBundle(f, destDir)
+	}
+
+	// go-getter v2 no longer ships GCS or S3 getters, which v1 registered by
+	// default. Reject those schemes explicitly so the failure names the
+	// scheme instead of surfacing the client's generic "error downloading".
+	if u, err := url.Parse(bundleURL); err == nil && (u.Scheme == "gcs" || u.Scheme == "s3") {
+		return errors.Errorf("unsupported bundle URL scheme %q: use an https:// URL or a local file path", u.Scheme)
 	}
 
 	pwd, err := os.Getwd()
