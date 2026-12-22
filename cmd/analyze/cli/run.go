@@ -567,8 +567,12 @@ func loadAnalyzerSpecs(specPath string) ([]*troubleshootv1beta2.Analyze, error) 
 
 	// Parse the YAML/JSON into troubleshoot analyzer struct
 	var analyzerSpec troubleshootv1beta2.Analyzer
-	if err := yaml.Unmarshal([]byte(specContent), &analyzerSpec); err != nil {
+	data := []byte(specContent)
+	if err := yaml.Unmarshal(data, &analyzerSpec); err != nil {
 		return nil, errors.Wrap(err, "failed to parse analyzer spec")
+	}
+	if err := troubleshootv1beta2.DefaultClusterResourceScopes(data, analyzerSpec.Spec.Analyzers); err != nil {
+		return nil, err
 	}
 
 	// Return the analyzer specs from the parsed document

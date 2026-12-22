@@ -83,15 +83,7 @@ func runTroubleshoot(v *viper.Viper, args []string) error {
 
 	// For --dry-run, we want to print the yaml and exit
 	if v.GetBool("dry-run") {
-		k := loader.TroubleshootKinds{
-			SupportBundlesV1Beta2: []troubleshootv1beta2.SupportBundle{*mainBundle},
-		}
-		// If we have redactors, add them to the temp kinds object
-		if len(additionalRedactors.Spec.Redactors) > 0 {
-			k.RedactorsV1Beta2 = []troubleshootv1beta2.Redactor{*additionalRedactors}
-		}
-
-		out, err := k.ToYaml()
+		out, err := dryRunYAML(mainBundle, additionalRedactors)
 		if err != nil {
 			return types.NewExitCodeError(constants.EXIT_CODE_CATCH_ALL, errors.Wrap(err, "failed to convert specs to yaml"))
 		}
@@ -216,7 +208,15 @@ func runTroubleshoot(v *viper.Viper, args []string) error {
 		return errors.Wrap(err, "invalid metadata flag")
 	}
 
+	autoUpload := v.GetBool("auto-upload")
+	var uploadLicense collect.LicenseSelector
+	if autoUpload {
+		uploadLicense.LicenseID = v.GetString("license-id")
+		uploadLicense.AppSlug = v.GetString("app-slug")
+	}
+
 	createOpts := supportbundle.SupportBundleCreateOpts{
+		LicenseSelector:                 uploadLicense,
 		CollectorProgressCallback:       collectorCB,
 		CollectWithoutPermissions:       v.GetBool("collect-without-permissions"),
 		RemoteHostCollectTimeoutSeconds: v.GetInt("remote-host-collect-timeout"),
@@ -261,18 +261,8 @@ func runTroubleshoot(v *viper.Viper, args []string) error {
 	}
 
 	// Attempt auto-upload before any early returns
-	if v.GetBool("auto-upload") && !response.FileUploaded {
-		licenseID := v.GetString("license-id")
-		appSlug := v.GetString("app-slug")
-		uploadDomain := v.GetString("upload-domain")
-
-		targetDomain := uploadDomain
-		if targetDomain == "" {
-			targetDomain = "replicated.app"
-		}
-
-		fmt.Fprintf(os.Stderr, "Auto-uploading bundle to %s...\n", targetDomain)
-		if err := supportbundle.UploadBundleAutoDetect(response.ArchivePath, licenseID, appSlug, uploadDomain); err != nil {
+	if autoUpload && !response.FileUploaded {
+		if err := response.Upload(uploadLicense.LicenseID, uploadLicense.AppSlug, v.GetString("upload-domain")); err != nil {
 			fmt.Fprintf(os.Stderr, "Auto-upload failed: %v\n", err)
 			fmt.Fprintf(os.Stderr, "You can manually upload the bundle using: support-bundle upload %s\n", response.ArchivePath)
 		} else {
@@ -307,13 +297,21 @@ the %s Admin Console to begin analysis.`
 		fmt.Printf("\r%s\r", cursor.ClearEntireLine())
 	}
 	if response.FileUploaded {
-		fmt.Printf("A support bundle has been created and uploaded to replicated.app for analysis.\n")
+		fmt.Printf("A support bundle has been created and uploaded for analysis.\n")
 		fmt.Printf("A copy of this support bundle was written to the current directory, named %q\n", response.ArchivePath)
 	} else {
 		fmt.Printf("A support bundle has been created in the current directory named %q\n", response.ArchivePath)
 	}
 
 	return nil
+}
+
+func dryRunYAML(bundle *troubleshootv1beta2.SupportBundle, rules *troubleshootv1beta2.Redactor) (string, error) {
+	kinds := loader.TroubleshootKinds{SupportBundlesV1Beta2: []troubleshootv1beta2.SupportBundle{*bundle}}
+	if len(rules.Spec.Redactors) > 0 || rules.Spec.BuiltinRedactors != nil {
+		kinds.RedactorsV1Beta2 = []troubleshootv1beta2.Redactor{*rules}
+	}
+	return kinds.ToYaml()
 }
 
 // loadSupportBundleSpecsFromURIs loads support bundle specs from URIs
@@ -339,8 +337,11 @@ func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.Troublesh
 			klog.Warningf("unable to load support bundle from URI: %q: %v", s.Spec.Uri, err)
 			continue
 		}
-		k, err := loader.LoadSpecs(ctx, loader.LoadOptions{RawSpec: string(rawSpec)})
+		k, err := loader.LoadSpecs(ctx, loader.LoadOptions{RawSpec: string(rawSpec), StrictRedactors: true})
 		if err != nil {
+			if errors.Is(err, loader.ErrInvalidRedactor) {
+				return err
+			}
 			// add back original spec
 			moreKinds.SupportBundlesV1Beta2 = append(moreKinds.SupportBundlesV1Beta2, s)
 			klog.Warningf("unable to load spec: %v", err)
@@ -356,7 +357,7 @@ func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.Troublesh
 
 		// finally append the uri spec
 		moreKinds.SupportBundlesV1Beta2 = append(moreKinds.SupportBundlesV1Beta2, k.SupportBundlesV1Beta2...)
-
+		kinds.AddUpstreamRedactors(k)
 	}
 
 	kinds.SupportBundlesV1Beta2 = moreKinds.SupportBundlesV1Beta2
@@ -365,15 +366,8 @@ func loadSupportBundleSpecsFromURIs(ctx context.Context, kinds *loader.Troublesh
 }
 
 func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) (*troubleshootv1beta2.SupportBundle, *troubleshootv1beta2.Redactor, error) {
-	var (
-		kinds     = loader.NewTroubleshootKinds()
-		vp        = viper.GetViper()
-		redactors = vp.GetStringSlice("redactors")
-		allArgs   = append(args, redactors...)
-		err       error
-	)
-
-	kinds, err = specs.LoadFromCLIArgs(ctx, client, allArgs, vp)
+	vp := viper.GetViper()
+	kinds, err := specs.LoadFromCLIArgs(ctx, client, args, vp)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "failed to load specs from CLI args")
 	}
@@ -383,7 +377,7 @@ func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) 
 	if !viper.GetBool("no-uri") {
 		err := loadSupportBundleSpecsFromURIs(ctx, kinds)
 		if err != nil {
-			klog.Warningf("unable to load support bundles from URIs: %v", err)
+			return nil, nil, errors.Wrap(err, "unable to load support bundles from URIs")
 		}
 	}
 
@@ -471,15 +465,20 @@ func loadSpecs(ctx context.Context, args []string, client kubernetes.Interface) 
 
 	additionalRedactors := &troubleshootv1beta2.Redactor{
 		TypeMeta: metav1.TypeMeta{
-			APIVersion: "troubleshoot.replicated.com/v1beta2",
+			APIVersion: constants.Troubleshootv1beta2Kind,
 			Kind:       "Redactor",
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "merged-redactors-spec",
 		},
 	}
-	for _, r := range kinds.RedactorsV1Beta2 {
-		additionalRedactors.Spec.Redactors = util.Append(additionalRedactors.Spec.Redactors, r.Spec.Redactors)
+	rules, err := kinds.MergedRedactor()
+	if err != nil {
+		return nil, nil, err
+	}
+	if rules != nil {
+		additionalRedactors.Spec.Redactors = rules.Spec.Redactors
+		additionalRedactors.Spec.BuiltinRedactors = rules.Spec.BuiltinRedactors
 	}
 
 	// dedupe specs

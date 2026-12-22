@@ -2,11 +2,11 @@ package collect
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,12 +14,12 @@ import (
 	"github.com/pkg/errors"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/redact"
+	"golang.org/x/sync/errgroup"
 	"k8s.io/klog/v2"
 )
 
-// Default cap on concurrent file redactors. Each redactor also spawns
-// goroutines to redact files in tar archives and goroutines for each
-// redactor spec, so the ceiling is intentionally low.
+// Default cap on concurrent file redactors. Archives can in turn start
+// additional workers for their contents.
 const DefaultMaxConcurrentRedactors = 10
 
 // MaxConcurrentRedactorsEnvVar is the environment variable name used to
@@ -54,239 +54,273 @@ func maxConcurrentRedactors() int {
 	return n
 }
 
-func RedactResult(bundlePath string, input CollectorResult, additionalRedactors []*troubleshootv1beta2.Redact) error {
-	wg := &sync.WaitGroup{}
-
-	// Error channel to capture errors from goroutines
-	errorCh := make(chan error, len(input))
-	limitCh := make(chan struct{}, maxConcurrentRedactors())
-	defer close(limitCh)
-
-	for k, v := range input {
-		limitCh <- struct{}{}
-
-		wg.Add(1)
-
-		go func(file string, data []byte) {
-			defer wg.Done()
-			defer func() { <-limitCh }() // free up after the function execution has run
-
-			var reader io.Reader
-			var readerCloseFn func() error // Function to close reader if needed
-			if data == nil {
-
-				// Collected contents are in a file. Get a reader to the file.
-				info, err := os.Lstat(filepath.Join(bundlePath, file))
-				if err != nil {
-					if os.IsNotExist(errors.Cause(err)) {
-						// File not found, moving on.
-						return
-					}
-					errorCh <- errors.Wrap(err, "failed to stat file")
-					return
-				}
-
-				// Redact the target file of a symlink
-				// There is an opportunity for improving performance here by skipping symlinks
-				// if a target has been redacted already, but that would require
-				// some extra logic to ensure that a spec filtering only symlinks still works.
-				if info.Mode().Type() == os.ModeSymlink {
-					symlink := file
-					target, err := os.Readlink(filepath.Join(bundlePath, symlink))
-					if err != nil {
-						errorCh <- errors.Wrap(err, "failed to read symlink")
-						return
-					}
-					// Get the relative path to the target file to conform with
-					// the path formats of the CollectorResult
-					file, err = filepath.Rel(bundlePath, target)
-					if err != nil {
-						errorCh <- errors.Wrap(err, "failed to get relative path")
-						return
-					}
-					klog.V(4).Infof("Redacting %s (symlink => %s)\n", file, symlink)
-				} else {
-					klog.V(4).Infof("Redacting %s\n", file)
-				}
-				r, err := input.GetReader(bundlePath, file)
-				if err != nil {
-					if os.IsNotExist(errors.Cause(err)) {
-						return
-					}
-					errorCh <- errors.Wrap(err, "failed to get reader")
-					return
-				}
-
-				reader = r
-				readerCloseFn = r.Close // Ensure we close the file later
-			} else {
-				// Collected contents are in memory. Get a reader to the memory buffer.
-				reader = bytes.NewBuffer(data)
-				readerCloseFn = func() error { return nil } // No-op for in-memory data
-			}
-
-			// Ensure the reader is eventually closed even on error paths.
-			// This defer is guarded by setting readerCloseFn to nil after any explicit close
-			// to prevent double-closing (notably when we must close before rewriting files on Windows).
-			defer func() {
-				if readerCloseFn != nil {
-					if err := readerCloseFn(); err != nil {
-						klog.Warningf("Failed to close reader for %s: %v", file, err)
-					}
-				}
-			}()
-
-			// If the file is .tar, .tgz or .tar.gz, it must not be redacted. Instead it is
-			// decompressed and each file inside the tar redacted and compressed back into the archive.
-			if filepath.Ext(file) == ".tar" || filepath.Ext(file) == ".tgz" || strings.HasSuffix(file, ".tar.gz") {
-				tmpDir, err := os.MkdirTemp("", "troubleshoot-subresult-")
-				if err != nil {
-					errorCh <- errors.Wrap(err, "failed to create temp dir")
-					return
-				}
-				defer os.RemoveAll(tmpDir)
-
-				subResult, tarHeaders, err := decompressFile(tmpDir, reader, file)
-				if err != nil {
-					errorCh <- errors.Wrap(err, "failed to decompress file")
-					return
-				}
-
-				// Close the reader before we write back to the same file path (Windows safety)
-				if err := readerCloseFn(); err != nil {
-					klog.Warningf("Failed to close reader for %s: %v", file, err)
-					errorCh <- errors.Wrap(err, "failed to close reader")
-					return
-				}
-				readerCloseFn = nil
-
-				err = RedactResult(tmpDir, subResult, additionalRedactors)
-				if err != nil {
-					errorCh <- errors.Wrap(err, "failed to redact file")
-					return
-				}
-
-				dstFilename := filepath.Join(bundlePath, file)
-				err = compressFiles(tmpDir, subResult, tarHeaders, dstFilename)
-				if err != nil {
-					errorCh <- errors.Wrap(err, "failed to re-compress file")
-					return
-				}
-
-				os.RemoveAll(tmpDir) // ensure clean up on each iteration in addition to the defer
-
-				//Content of the tar file was redacted. return to next file.
-				return
-			}
-
-			redacted, err := redact.Redact(reader, file, additionalRedactors)
-			if err != nil {
-				errorCh <- errors.Wrap(err, "failed to redact io stream")
-				return
-			}
-
-			// Fully consume the redacted reader into a buffer while the source file is still open
-			// This is required on Windows where we can't delete a file that's open
-			var redactedBuf bytes.Buffer
-			_, err = io.Copy(&redactedBuf, redacted)
-			if err != nil {
-				errorCh <- errors.Wrap(err, "failed to read redacted data")
-				return
-			}
-
-			// Close the reader now that we've consumed all the data (Windows safety)
-			if err := readerCloseFn(); err != nil {
-				klog.Warningf("Failed to close reader for %s: %v", file, err)
-				errorCh <- errors.Wrap(err, "failed to close reader")
-				return
-			}
-			readerCloseFn = nil
-
-			// Now replace the file with the buffered redacted content
-			err = input.ReplaceResult(bundlePath, file, &redactedBuf)
-			if err != nil {
-				errorCh <- errors.Wrap(err, "failed to create redacted result")
-				return
-			}
-		}(k, v)
-	}
-
-	go func() {
-		wg.Wait()
-		close(errorCh)
-	}()
-
-	for err := range errorCh {
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
+type redactionTarget struct {
+	data         []byte
+	aliases      []string
+	keepBuiltins bool
 }
 
-func compressFiles(bundlePath string, result CollectorResult, tarHeaders map[string]*tar.Header, dstFilename string) error {
-	fw, err := os.Create(dstFilename)
-	if err != nil {
-		return errors.Wrap(err, "failed to open destination file")
-	}
-	defer fw.Close()
+func isRedactionArchive(name string) bool {
+	return filepath.Ext(name) == ".tar" || filepath.Ext(name) == ".tgz" || strings.HasSuffix(name, ".tar.gz")
+}
 
-	var tw *tar.Writer
-	var zw *gzip.Writer
-	if filepath.Ext(dstFilename) != ".tar" {
-		zw = gzip.NewWriter(fw)
-		tw = tar.NewWriter(zw)
-		defer zw.Close()
-	} else {
-		tw = tar.NewWriter(fw)
-	}
-	defer tw.Close()
-
-	for subPath := range result {
-		if tarHeaders[subPath].FileInfo().IsDir() {
-			err := tw.WriteHeader(tarHeaders[subPath])
-			if err != nil {
-				return err
+// Group the names of each file before any worker can replace it. A selector
+// may match an alias, the target, or both, but the file is only redacted once.
+func redactionTargets(bundlePath string, input CollectorResult, policy redact.Policy) (map[string]redactionTarget, error) {
+	targets := make(map[string]redactionTarget, len(input))
+	var root string
+	linkedDirs := map[string]bool{}
+	for name, data := range input {
+		if data != nil {
+			// In memory each key is a file. Sharing a byte slice says nothing
+			// about which file selectors should apply.
+			target := targets[name]
+			target.data = data
+			targets[name] = target
+			continue
+		}
+		if bundlePath == "" {
+			continue
+		}
+		filename := filepath.Join(bundlePath, name)
+		info, err := os.Lstat(filename)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to stat file")
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			// An alias may have been encountered before its target.
+			if _, ok := targets[name]; !ok {
+				targets[name] = redactionTarget{}
 			}
 			continue
 		}
 
+		if root == "" {
+			abs, err := filepath.Abs(bundlePath)
+			if err != nil {
+				return nil, errors.Wrap(err, "failed to get absolute bundle path")
+			}
+			root, err = filepath.EvalSymlinks(abs)
+			if err != nil {
+				return nil, errors.Wrap(err, "failed to resolve bundle path")
+			}
+		}
+		resolved, err := filepath.EvalSymlinks(filepath.Join(root, name))
+		if os.IsNotExist(err) {
+			continue // Preserve dangling links.
+		}
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to resolve symlink")
+		}
+		file, err := filepath.Rel(root, resolved)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to get relative path")
+		}
+		if !filepath.IsLocal(file) {
+			return nil, errors.Errorf("symlink %q points outside the bundle", name)
+		}
+		info, err = os.Stat(resolved)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to stat symlink target")
+		}
+		if info.IsDir() {
+			// The bundle walk visits directory contents only by their real paths.
+			if policy.HasCustomFileSelectors() {
+				return nil, errors.Errorf("cannot apply file selectors with directory symlink %q (remove the symlink or use only global redactors)", name)
+			}
+			linkedDirs[file] = true
+			continue
+		}
+		target := targets[file]
+		target.aliases = append(target.aliases, name)
+		targets[file] = target
+	}
+	// The walk cannot enumerate aliases reached through directory symlinks.
+	// Keep built-ins for affected files, including links into or out of those
+	// directories. Unrelated files can still use exclusions.
+	if policy.HasExclusions() && len(linkedDirs) > 0 {
+		underLink := func(name string) bool {
+			for dir := filepath.Dir(strings.TrimPrefix(name, "/")); ; dir = filepath.Dir(dir) {
+				if linkedDirs[dir] {
+					return true
+				}
+				if dir == filepath.Dir(dir) {
+					return false
+				}
+			}
+		}
+		for file, target := range targets {
+			if underLink(file) || slices.ContainsFunc(target.aliases, underLink) {
+				target.keepBuiltins = true
+				targets[file] = target
+			}
+		}
+	}
+	return targets, nil
+}
+
+func RedactResult(bundlePath string, input CollectorResult, additionalRedactors []*troubleshootv1beta2.Redact) error {
+	return RedactResultWithPolicy(bundlePath, input, redact.Policy{Custom: additionalRedactors})
+}
+
+// RedactResultWithPolicy redacts collected files using a validated bundle policy.
+func RedactResultWithPolicy(bundlePath string, input CollectorResult, policy redact.Policy) error {
+	return redactResult(bundlePath, input, policy, nil)
+}
+
+func redactResult(bundlePath string, input CollectorResult, policy redact.Policy, headers map[string]*tar.Header) error {
+	targets, err := redactionTargets(bundlePath, input, policy)
+	if err != nil {
+		return err
+	}
+
+	var workers errgroup.Group
+	workers.SetLimit(maxConcurrentRedactors())
+	var memoryMu sync.Mutex
+	for file, target := range targets {
+		// Keep selectors written for the original archive name working.
+		if header := headers[file]; header != nil && header.Name != file {
+			target.aliases = append(target.aliases, header.Name)
+		}
+		workers.Go(func() error {
+			data, err := target.redactFile(bundlePath, file, policy)
+			if err != nil {
+				return errors.Wrapf(err, "failed to redact %s", file)
+			}
+			if data != nil {
+				memoryMu.Lock()
+				input[file] = data
+				memoryMu.Unlock()
+			}
+			return nil
+		})
+	}
+	// Finish all writes before the caller can clean up the working directory.
+	return workers.Wait()
+}
+
+// Return bytes only when the caller needs to update an in-memory result.
+// Select rules before opening the file so a fully excluded file stays untouched.
+func (target redactionTarget) redactFile(bundlePath, file string, policy redact.Policy) ([]byte, error) {
+	// With exclusions, an archive extension on any alias protects the
+	// members. Use that name for the format only, never for writing.
+	var archive string
+	if isRedactionArchive(file) {
+		archive = file
+	} else if policy.HasExclusions() {
+		// Use the lexically first archive alias regardless of map order.
+		for _, alias := range target.aliases {
+			if isRedactionArchive(alias) && (archive == "" || alias < archive) {
+				archive = alias
+			}
+		}
+	}
+	var rules redact.FileRedactor
+	if archive == "" {
+		if target.keepBuiltins {
+			policy = policy.WithoutExclusions()
+		}
+		var err error
+		rules, err = policy.ForFile(file, target.aliases)
+		if err != nil {
+			return nil, err
+		}
+		// In-memory data destined for disk still needs to be written.
+		if rules.Empty() && (target.data == nil || bundlePath == "") {
+			return nil, nil
+		}
+	}
+
+	// Use a private map so no worker reads the shared map during a write.
+	result := CollectorResult{file: target.data}
+	reader, err := result.GetReader(bundlePath, file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Close before rewriting the source on Windows, including on error paths.
+	closeReader := sync.OnceValue(reader.Close)
+	defer closeReader()
+
+	if archive == "" {
+		redacted := rules.Redact(reader)
+		if bundlePath == "" {
+			return io.ReadAll(redacted)
+		}
+		return nil, replaceFile(filepath.Join(bundlePath, file), redacted, closeReader)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "troubleshoot-subresult-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmpDir)
+	members, headers, err := decompressFile(tmpDir, reader, archive)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to decompress archive")
+	}
+	if err := closeReader(); err != nil {
+		return nil, err
+	}
+	// A bundle-relative exclusion cannot opt out a same-named archive member.
+	if err := redactResult(tmpDir, members, policy.WithoutExclusions(), headers); err != nil {
+		return nil, err
+	}
+
+	dst, err := result.GetWriter(bundlePath, file)
+	if err != nil {
+		return nil, err
+	}
+	err = compressFiles(tmpDir, members, headers, dst, archive)
+	closeErr := result.CloseWriter(bundlePath, file, dst)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to re-compress archive")
+	}
+	return result[file], closeErr
+}
+
+func compressFiles(bundlePath string, result CollectorResult, tarHeaders map[string]*tar.Header, fw io.Writer, dstFilename string) error {
+	var zw *gzip.Writer
+	if filepath.Ext(dstFilename) != ".tar" {
+		zw = gzip.NewWriter(fw)
+		fw = zw
+	}
+	tw := tar.NewWriter(fw)
+	for subPath := range result {
 		srcFilename := filepath.Join(bundlePath, subPath)
 		fileStat, err := os.Stat(srcFilename)
 		if err != nil {
 			return errors.Wrap(err, "failed to stat source file")
 		}
 
+		// Write the relative name and the size after redaction.
+		header := tarHeaders[subPath]
+		header.Name = subPath
+		header.Size = fileStat.Size()
+		if err := tw.WriteHeader(header); err != nil {
+			return errors.Wrap(err, "failed to write tar header")
+		}
 		fr, err := os.Open(srcFilename)
 		if err != nil {
 			return errors.Wrap(err, "failed to open source file")
 		}
-		defer fr.Close()
-
-		//File size must be recalculated in case the redactor added some bytes while redacting.
-		tarHeaders[subPath].Size = fileStat.Size()
-		err = tw.WriteHeader(tarHeaders[subPath])
-		if err != nil {
-			return errors.Wrap(err, "failed to write tar header")
-		}
 		_, err = io.Copy(tw, fr)
+		_ = fr.Close()
 		if err != nil {
 			return errors.Wrap(err, "failed to write tar data")
 		}
-
-		_ = fr.Close()
 	}
 
-	err = tw.Close()
-	if err != nil {
+	if err := tw.Close(); err != nil {
 		return err
 	}
-	if filepath.Ext(dstFilename) != ".tar" {
-		err = zw.Close()
-		if err != nil {
-			return err
-		}
+	if zw != nil {
+		return zw.Close()
 	}
 
 	return nil
@@ -312,18 +346,37 @@ func decompressFile(dstDir string, tarFile io.Reader, filename string) (Collecto
 	tarHeaders := make(map[string]*tar.Header)
 	for {
 		header, err := tarReader.Next()
-		if err != nil {
-			if err != io.EOF {
-				return nil, nil, err
-			}
+		if err == io.EOF {
 			break
+		}
+		// With tarinsecurepath=0, Next returns the header alongside this
+		// error. Validate the relative name ourselves before extracting it.
+		if err != nil && err != tar.ErrInsecurePath {
+			return nil, nil, err
 		}
 		if !header.FileInfo().Mode().IsRegular() {
 			continue
 		}
-		result.SaveResult(dstDir, header.Name, tarReader)
-		tarHeaders[header.Name] = header
-
+		// KOTS app-version archives prefix each member with a single slash.
+		// Strip it before checking locality so /../ still fails validation.
+		name := strings.TrimPrefix(header.Name, "/")
+		if !filepath.IsLocal(name) {
+			return nil, nil, errors.New("archive member path is outside the bundle")
+		}
+		// Preserve exact repeats, but don't let distinct names overwrite the
+		// same file. Check the private extraction directory to catch aliases
+		// such as ./app.yaml and case differences on insensitive filesystems.
+		if prev := tarHeaders[name]; prev == nil || prev.Name != header.Name {
+			if _, err := os.Lstat(filepath.Join(dstDir, name)); err == nil {
+				return nil, nil, errors.New("conflicting archive member paths")
+			} else if !os.IsNotExist(err) {
+				return nil, nil, errors.Wrap(err, "failed to check archive member path")
+			}
+		}
+		if err := result.SaveResult(dstDir, name, tarReader); err != nil {
+			return nil, nil, errors.Wrap(err, "failed to extract archive member")
+		}
+		tarHeaders[name] = header
 	}
 
 	return result, tarHeaders, nil

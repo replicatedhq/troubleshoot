@@ -68,6 +68,19 @@ func RunPreflights(interactive bool, output string, format string, args []string
 	}
 
 	warning := validatePreflight(specs)
+	// Never render a recovered URI as an empty literal, or let an empty
+	// sibling turn a malformed document into a successful no-op.
+	if viper.GetBool("dry-run") || warning != nil {
+		if specs.SkippedPreflights != nil {
+			return types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, specs.SkippedPreflights)
+		}
+		for _, doc := range specs.PreflightDocuments {
+			if doc.InvalidURI != nil {
+				return types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, doc.InvalidURI)
+			}
+		}
+	}
+
 	if warning != nil {
 		fmt.Println(warning.Warning())
 		return nil
@@ -80,6 +93,16 @@ func RunPreflights(interactive bool, output string, format string, args []string
 		}
 		fmt.Printf("%s", out)
 		return nil
+	}
+	appPreflights, referenceResults, err := resolveReferencedPreflights(ctx, specs)
+	if err != nil {
+		return types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, err)
+	}
+
+	if specs.SkippedPreflights != nil {
+		referenceResults = append(referenceResults, &analyzer.AnalyzeResult{
+			IsFail: true, Title: "Skipped preflight", Message: specs.SkippedPreflights.Error(),
+		})
 	}
 
 	var collectResults []CollectResult
@@ -120,7 +143,7 @@ func RunPreflights(interactive bool, output string, format string, args []string
 	analyzers := []*troubleshootv1beta2.Analyze{}
 	hostAnalyzers := []*troubleshootv1beta2.HostAnalyze{}
 
-	for _, spec := range specs.PreflightsV1Beta2 {
+	for _, spec := range appPreflights {
 		r, err := collectInCluster(ctx, &spec, progressCh, bundlePath)
 		if err != nil {
 			return types.NewExitCodeError(constants.EXIT_CODE_CATCH_ALL, errors.Wrap(err, "failed to collect in cluster"))
@@ -184,6 +207,7 @@ func RunPreflights(interactive bool, output string, format string, args []string
 	if err != nil {
 		return errors.Wrap(err, "failed to analyze support bundle")
 	}
+	analyzeResults = append(analyzeResults, referenceResults...)
 	err = saveAnalysisResultsToBundle(collectorResults, analyzeResults, bundlePath)
 	if err != nil {
 		return errors.Wrap(err, "failed to save analysis results to bundle")

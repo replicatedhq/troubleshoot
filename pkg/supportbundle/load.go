@@ -6,18 +6,24 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
+	internalspecs "github.com/replicatedhq/troubleshoot/internal/specs"
 	"github.com/replicatedhq/troubleshoot/internal/util"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/client/troubleshootclientset/scheme"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/docrewrite"
 	"github.com/replicatedhq/troubleshoot/pkg/httputil"
+	"github.com/replicatedhq/troubleshoot/pkg/loader"
 	"github.com/replicatedhq/troubleshoot/pkg/oci"
 	"github.com/replicatedhq/troubleshoot/pkg/specs"
+	"github.com/replicatedhq/troubleshoot/pkg/types"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/yaml"
 )
 
 // loadFromSecret is a package-level hook so tests can stub out cluster access.
@@ -25,19 +31,45 @@ var loadFromSecret = specs.LoadFromSecret
 
 // GetSupportBundleFromURI downloads and parses a support bundle from a URI and returns a SupportBundle object
 func GetSupportBundleFromURI(bundleURI string) (*troubleshootv1beta2.SupportBundle, error) {
-	collectorContent, err := LoadSupportBundleSpec(bundleURI)
+	bundle, _, err := loadBundleDocuments(bundleURI)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to load collector spec")
+		return nil, err
 	}
+	bundle, _ = resolveBundleURI(bundle)
+	return bundle, nil
+}
 
-	multidocs := strings.Split(string(collectorContent), "\n---\n")
-
-	supportbundle, err := ParseSupportBundle([]byte(multidocs[0]), true)
+// --dry-run prints the Redactor before the SupportBundle. Find the bundle
+// independently of document order and keep the other documents for collection.
+func loadBundleDocuments(uri string) (*troubleshootv1beta2.SupportBundle, []string, error) {
+	content, err := LoadSupportBundleSpec(uri)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to parse collector")
+		return nil, nil, errors.Wrap(err, "failed to load collector spec")
 	}
+	docs := util.SplitYAML(string(content))
+	for i, doc := range docs {
+		var meta metav1.TypeMeta
+		if yaml.Unmarshal([]byte(doc), &meta) == nil && (meta.Kind == "SupportBundle" || meta.Kind == "Collector") {
+			bundle, err := ParseSupportBundle([]byte(doc), false)
+			if err != nil {
+				return nil, nil, errors.Wrap(err, "failed to parse collector")
+			}
+			return bundle, append(docs[:i], docs[i+1:]...), nil
+		}
+	}
+	return nil, nil, errors.New("failed to parse collector: missing SupportBundle or Collector")
+}
 
-	return supportbundle, nil
+// Follow one reference, retaining the local fallback if it is unavailable.
+func resolveBundleURI(bundle *troubleshootv1beta2.SupportBundle) (*troubleshootv1beta2.SupportBundle, []string) {
+	if bundle.Spec.Uri != "" {
+		upstream, docs, err := loadBundleDocuments(bundle.Spec.Uri)
+		if err == nil {
+			return upstream, docs
+		}
+		klog.Errorf("failed to load upstream supportbundle, falling back")
+	}
+	return bundle, nil
 }
 
 // ParseSupportBundle parses a support bundle from a byte array into a SupportBundle object
@@ -47,9 +79,7 @@ func ParseSupportBundle(doc []byte, followURI bool) (*troubleshootv1beta2.Suppor
 		return nil, errors.Wrap(err, "failed to convert to v1beta2")
 	}
 
-	decode := scheme.Codecs.UniversalDeserializer().Decode
-
-	obj, _, err := decode(doc, nil, nil)
+	obj, _, err := docrewrite.Decode(scheme.Codecs.UniversalDeserializer(), doc)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to parse document")
 	}
@@ -79,25 +109,8 @@ func ParseSupportBundle(doc []byte, followURI bool) (*troubleshootv1beta2.Suppor
 
 	supportBundle, ok := obj.(*troubleshootv1beta2.SupportBundle)
 	if ok {
-		// check if there is a uri field and if so,
-		// use the upstream spec, otherwise fall back to
-		// what's defined in the current spec
-		if supportBundle.Spec.Uri != "" && followURI {
-			klog.V(1).Infof("using upstream reference: %+v\n", supportBundle.Spec.Uri)
-			upstreamSupportBundleContent, err := LoadSupportBundleSpec(supportBundle.Spec.Uri)
-			if err != nil {
-				klog.Errorf("failed to load upstream supportbundle, falling back")
-				return supportBundle, nil
-			}
-
-			multidocs := strings.Split(string(upstreamSupportBundleContent), "\n---\n")
-
-			upstreamSupportBundle, err := ParseSupportBundle([]byte(multidocs[0]), false)
-			if err != nil {
-				klog.Errorf("failed to parse upstream supportbundle, falling back")
-				return supportBundle, nil
-			}
-			return upstreamSupportBundle, nil
+		if followURI {
+			supportBundle, _ = resolveBundleURI(supportBundle)
 		}
 		return supportBundle, nil
 	}
@@ -114,38 +127,101 @@ func ParseSupportBundleFromDoc(doc []byte) (*troubleshootv1beta2.SupportBundle, 
 // GetRedactorFromURI parses a redactor from a URI into a Redactor object
 // We will deprecate this in favour of use loader.LoadSpecs once the new API is stable
 func GetRedactorFromURI(redactorURI string) (*troubleshootv1beta2.Redactor, error) {
-	redactorContent, err := LoadRedactorSpec(redactorURI)
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to load redactor spec %s", redactorURI)
-	}
-
-	redactor, ok, err := toRedactGVK([]byte(redactorContent))
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to parse redactor from doc")
-	}
-	if !ok {
-		return nil, fmt.Errorf("%s is not a troubleshootv1beta2 redactor type", redactorURI)
-	}
-
-	return redactor, nil
+	return loadBundleRedactors("", nil, []string{redactorURI}, nil)
 }
 
-// GetRedactorsFromURIs parses redactors from a URIs Redactor objects
-// We will deprecate this in favour of use loader.LoadSpecs once the new API is stable
+// GetRedactorsFromURIs returns only custom rules. Use GetRedactorSpecFromURIs
+// to preserve built-in redactor configuration as well.
 func GetRedactorsFromURIs(redactorURIs []string) ([]*troubleshootv1beta2.Redact, error) {
-	redactors := []*troubleshootv1beta2.Redact{}
-	for _, redactor := range redactorURIs {
-		redactorObj, err := GetRedactorFromURI(redactor)
+	spec, err := GetRedactorSpecFromURIs(redactorURIs)
+	if err != nil {
+		return nil, err
+	}
+	if spec.Redactors == nil {
+		return []*troubleshootv1beta2.Redact{}, nil
+	}
+	return spec.Redactors, nil
+}
+
+// GetRedactorSpecFromURIs combines redaction rules in URI order.
+func GetRedactorSpecFromURIs(redactorURIs []string) (troubleshootv1beta2.RedactorSpec, error) {
+	r, err := loadBundleRedactors("", nil, redactorURIs, nil)
+	if r == nil {
+		return troubleshootv1beta2.RedactorSpec{}, err
+	}
+	return r.Spec, nil
+}
+
+func isHTTPSource(uri string) bool {
+	u, err := url.Parse(uri)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+// Keep explicit SDK inputs in caller order. As in the CLI, a downloaded
+// bundle's embedded rules go after the last local input.
+func loadBundleRedactors(bundleURI string, docs, uris, upstream []string) (*troubleshootv1beta2.Redactor, error) {
+	embedded, err := loader.LoadRedactors(docs...)
+	if err != nil {
+		return nil, err
+	}
+	var sources []*loader.TroubleshootKinds
+	remoteBundle := isHTTPSource(bundleURI)
+	position := 0
+	for i, uri := range uris {
+		// A Secret's bundle and redactor come from different keys.
+		if uri == bundleURI && !strings.HasPrefix(uri, "secret/") && len(embedded.RedactorsV1Beta2) > 0 {
+			sources = append(sources, embedded)
+			continue
+		}
+		source, err := loadRedactorInput(uri, i+1)
 		if err != nil {
 			return nil, err
 		}
-
-		if redactorObj != nil {
-			redactors = append(redactors, redactorObj.Spec.Redactors...)
+		sources = append(sources, source)
+		if remoteBundle && !isHTTPSource(uri) {
+			position = i + 1
 		}
 	}
+	if !slices.Contains(sources, embedded) {
+		sources = slices.Insert(sources, position, embedded)
+	}
+	kinds := loader.NewTroubleshootKinds()
+	for _, source := range sources {
+		kinds.Add(source)
+	}
+	if len(upstream) > 0 {
+		referenced, err := loader.LoadRedactors(upstream...)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to parse upstream redactors")
+		}
+		kinds.AddUpstreamRedactors(referenced)
+	}
+	return kinds.MergedRedactor()
+}
 
-	return redactors, nil
+func loadRedactorInput(uri string, index int) (*loader.TroubleshootKinds, error) {
+	label := uri
+	remote := strings.Contains(uri, "://") || strings.HasPrefix(uri, "//")
+	if remote {
+		u, err := url.Parse(uri)
+		if err != nil || u.Host == "" {
+			return nil, errors.Errorf("invalid Redactor input %d URL", index)
+		}
+		label = u.Host
+	}
+	name := fmt.Sprintf("Redactor input %d (%s)", index, label)
+	raw, err := LoadRedactorSpec(uri)
+	if err != nil {
+		if remote {
+			return nil, errors.Wrapf(internalspecs.RedactorDownloadError(label, err), "input %d", index)
+		}
+		return nil, errors.Wrapf(err, "failed to load %s", name)
+	}
+	source, err := loader.LoadRedactors(string(raw))
+	if err != nil {
+		return nil, errors.Wrap(err, name)
+	}
+	return source, source.RequireRedactor(name)
 }
 
 func LoadSupportBundleSpec(arg string) ([]byte, error) {
@@ -279,14 +355,10 @@ func loadSpecFromURL(arg string) ([]byte, error) {
 			return nil, errors.Wrap(err, "execute request")
 		}
 
-		// handle non 2xx http statuses
-		// redirects appear to already be handled by the go http client
-		// TODO: handle potential for redirect loops breaking this?
-		if resp.StatusCode != 200 {
-			return nil, errors.New("request returned non 200 response")
-		}
-
 		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, types.NewExitCodeError(constants.EXIT_CODE_SPEC_ISSUES, internalspecs.HTTPStatusError(resp.StatusCode))
+		}
 
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
@@ -300,34 +372,9 @@ func loadSpecFromURL(arg string) ([]byte, error) {
 // ParseRedactorsFromDocs parses a slice of YAML docs and returns a slice of Redactors
 // We will deprecate this in favour of use loader.LoadSpecs once the new API is stable
 func ParseRedactorsFromDocs(docs []string) ([]*troubleshootv1beta2.Redact, error) {
-	var redactors []*troubleshootv1beta2.Redact
-
-	for i, doc := range docs {
-		multidocRedactors, ok, err := toRedactGVK([]byte(doc))
-		if err != nil {
-			return nil, errors.Wrapf(err, "failed to parse redactor from doc %d", i)
-		}
-		if !ok {
-			continue
-		}
-
-		redactors = append(redactors, multidocRedactors.Spec.Redactors...)
+	r, err := loadBundleRedactors("", docs, nil, nil)
+	if r == nil {
+		return nil, err
 	}
-
-	return redactors, nil
-}
-
-func toRedactGVK(doc []byte) (*troubleshootv1beta2.Redactor, bool, error) {
-	doc, err := docrewrite.ConvertToV1Beta2(doc)
-	if err != nil {
-		return nil, false, errors.Wrap(err, "failed to convert to v1beta2")
-	}
-
-	obj, _, err := scheme.Codecs.UniversalDeserializer().Decode([]byte(doc), nil, nil)
-	if err != nil {
-		return nil, false, err
-	}
-
-	multidocRedactors, ok := obj.(*troubleshootv1beta2.Redactor)
-	return multidocRedactors, ok, nil
+	return r.Spec.Redactors, nil
 }

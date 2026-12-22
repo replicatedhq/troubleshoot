@@ -20,6 +20,9 @@ func GetAtPath(input interface{}, path string) (interface{}, error) {
 		if !ok {
 			return nil, errors.New(fmt.Sprintf("input is not an array: %+v", input))
 		}
+		if i < 0 || i >= len(obj) {
+			return nil, fmt.Errorf("array index %d out of range for length %d", i, len(obj))
+		}
 		input = obj[i]
 	} else {
 		switch t := input.(type) {

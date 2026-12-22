@@ -3,6 +3,7 @@ package collect
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/replicatedhq/kotskinds/pkg/licensewrapper"
+	licensewrappertypes "github.com/replicatedhq/kotskinds/pkg/licensewrapper/types"
+	"github.com/replicatedhq/troubleshoot/internal/clusterresources"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/constants"
 	"github.com/replicatedhq/troubleshoot/pkg/k8sutil"
@@ -101,15 +105,38 @@ EMPTY_NAMESPACE_FOUND:
 }
 
 func (c *CollectClusterResources) Collect(progressChan chan<- interface{}) (CollectorResult, error) {
+	result, _, err := c.CollectWithLicense(LicenseSelector{})
+	return result, err
+}
+
+// LicenseSelector prefers an exact license ID, then a matching app slug,
+// then the first usable SDK license across the collected namespaces.
+type LicenseSelector struct {
+	LicenseID string
+	AppSlug   string
+}
+
+// Matches reports whether the license matches the ID, or the slug if no ID
+// was requested. With neither flag, the first usable license matches.
+func (s LicenseSelector) Matches(licenseID, appSlug string) bool {
+	if s.LicenseID != "" {
+		return licenseID == s.LicenseID
+	}
+	return s.AppSlug == "" || appSlug == s.AppSlug
+}
+
+// CollectWithLicense returns the SDK license metadata separately because
+// subsequent collectors can overwrite cluster-resources/license.json.
+func (c *CollectClusterResources) CollectWithLicense(selector LicenseSelector) (CollectorResult, clusterresources.License, error) {
 	klog.V(4).Infof("CollectClusterResources.Collect")
 	client, err := kubernetes.NewForConfig(c.ClientConfig)
 	if err != nil {
-		return nil, err
+		return nil, clusterresources.License{}, err
 	}
 
 	dynamicClient, err := dynamic.NewForConfig(c.ClientConfig)
 	if err != nil {
-		return nil, err
+		return nil, clusterresources.License{}, err
 	}
 
 	ctx := context.Background()
@@ -433,12 +460,16 @@ func (c *CollectClusterResources) Collect(progressChan chan<- interface{}) (Coll
 	output.SaveResult(c.BundlePath, path.Join(constants.CLUSTER_RESOURCES_DIR, fmt.Sprintf("%s-errors.json", constants.CLUSTER_RESOURCES_MUTATING_WEBHOOK_CONFIGURATIONS)), marshalErrors(mutatingWebhookConfigurationsErrors))
 
 	// Replicated License
-	licenseData, licenseErr := replicatedLicense(ctx, client, namespaceNames)
-	if licenseErr == nil {
+	license := replicatedLicense(ctx, client, namespaceNames, selector)
+	if license.LicenseID != "" {
+		licenseData, err := json.Marshal(license)
+		if err != nil {
+			return nil, clusterresources.License{}, fmt.Errorf("failed to marshal license data: %w", err)
+		}
 		output.SaveResult(c.BundlePath, path.Join(constants.CLUSTER_RESOURCES_DIR, constants.CLUSTER_RESOURCES_REPLICATED_LICENSE), bytes.NewBuffer(licenseData))
 	}
 
-	return output, nil
+	return output, license, nil
 }
 
 func getAllNamespaces(ctx context.Context, client *kubernetes.Clientset) ([]byte, *corev1.NamespaceList, []string) {
@@ -1564,16 +1595,13 @@ func crsV1beta(
 	return customResources, errorList
 }
 
-func imagePullSecrets(ctx context.Context, client *kubernetes.Clientset, namespaces []string) (map[string][]byte, map[string]string) {
+func imagePullSecrets(ctx context.Context, client kubernetes.Interface, namespaces []string) (map[string][]byte, map[string]string) {
 	imagePullSecrets := make(map[string][]byte)
 	errors := make(map[string]string)
 
-	// better than vendoring in.... kubernetes
-	type DockerConfigEntry struct {
-		Auth string `json:"auth"`
-	}
+	// Decode each registry independently so a malformed entry doesn't hide valid ones.
 	type DockerConfigJSON struct {
-		Auths map[string]DockerConfigEntry `json:"auths"`
+		Auths map[string]json.RawMessage `json:"auths"`
 	}
 
 	for _, namespace := range namespaces {
@@ -1588,32 +1616,70 @@ func imagePullSecrets(ctx context.Context, client *kubernetes.Clientset, namespa
 				continue
 			}
 
+			secretKey := namespace + "/" + secret.Name
 			dockerConfigJSON := DockerConfigJSON{}
 			if err := json.Unmarshal(secret.Data[corev1.DockerConfigJsonKey], &dockerConfigJSON); err != nil {
-				errors[fmt.Sprintf("%s/%s", namespace, secret.Name)] = err.Error()
+				errors[secretKey] = err.Error()
 				continue
 			}
 
-			for registry, registryAuth := range dockerConfigJSON.Auths {
-				decoded, err := base64.StdEncoding.DecodeString(registryAuth.Auth)
+			usernames := make(map[string]string, len(dockerConfigJSON.Auths))
+			for registry, entry := range dockerConfigJSON.Auths {
+				username, err := imagePullSecretUsername(entry)
 				if err != nil {
-					errors[fmt.Sprintf("%s/%s/%s", namespace, secret.Name, registry)] = err.Error()
+					errors[secretKey+"/"+registry] = err.Error()
 					continue
 				}
-
-				registryAndUsername := make(map[string]string)
-				registryAndUsername[registry] = strings.Split(string(decoded), ":")[0]
-				b, err := json.Marshal(registryAndUsername)
-				if err != nil {
-					errors[fmt.Sprintf("%s/%s/%s", namespace, secret.Name, registry)] = err.Error()
-					continue
-				}
-				imagePullSecrets[fmt.Sprintf("%s/%s.json", namespace, secret.Name)] = b
+				usernames[registry] = username
 			}
+			if len(usernames) == 0 {
+				continue
+			}
+
+			b, err := json.Marshal(usernames)
+			if err != nil {
+				errors[secretKey] = err.Error()
+				continue
+			}
+			imagePullSecrets[secretKey+".json"] = b
 		}
 	}
 
 	return imagePullSecrets, errors
+}
+
+func imagePullSecretUsername(data json.RawMessage) (string, error) {
+	var entry *struct {
+		Auth     string `json:"auth"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.Unmarshal(data, &entry); err != nil || entry == nil {
+		return "", fmt.Errorf("invalid registry credentials")
+	}
+	if entry.Auth == "" {
+		// Docker credential stores can leave empty registry stubs in auths.
+		if entry.Username == "" && entry.Password == "" {
+			return "", fmt.Errorf("missing registry credentials")
+		}
+		return entry.Username, nil
+	}
+
+	// Kubernetes accepts both padded and unpadded auth values.
+	encoding := base64.RawStdEncoding
+	if strings.HasSuffix(strings.TrimSpace(entry.Auth), "=") {
+		encoding = base64.StdEncoding
+	}
+	decoded, err := encoding.DecodeString(entry.Auth)
+	if err != nil {
+		return "", err
+	}
+	// A malformed auth value may be a bare token. Never save it as a username.
+	username, password, ok := bytes.Cut(decoded, []byte(":"))
+	if !ok || (len(username) == 0 && len(password) == 0) {
+		return "", fmt.Errorf("invalid auth format, expected username:password")
+	}
+	return string(username), nil
 }
 
 func limitRanges(ctx context.Context, client *kubernetes.Clientset, namespaces []string) (map[string][]byte, map[string]string) {
@@ -2320,25 +2386,9 @@ func storeCustomResource(name string, objects any, m map[string][]byte) error {
 	return nil
 }
 
-// replicatedLicense searches for the replicated secret across namespaces,
-// extracts the config.yaml field, and extracts the licenseID and appSlug.
-// Note: secret.Data already contains decoded bytes; no base64 decoding is required.
-func replicatedLicense(ctx context.Context, client *kubernetes.Clientset, namespaces []string) ([]byte, error) {
-	// Structure to parse the config.yaml content
-	type ConfigYAML struct {
-		License string `yaml:"license"` // This is a YAML string containing the License object
-	}
-
-	type LicenseSpec struct {
-		LicenseID string `yaml:"licenseID"`
-		AppSlug   string `yaml:"appSlug"`
-	}
-
-	type License struct {
-		Spec LicenseSpec `yaml:"spec"`
-	}
-
-	// Search through all namespaces for the replicated secret
+// replicatedLicense collects upload metadata from the Replicated SDK's Secret.
+func replicatedLicense(ctx context.Context, client kubernetes.Interface, namespaces []string, selector LicenseSelector) clusterresources.License {
+	var first, slugMatch clusterresources.License
 	for _, namespace := range namespaces {
 		secret, err := client.CoreV1().Secrets(namespace).Get(ctx, "replicated", metav1.GetOptions{})
 		if err != nil {
@@ -2346,41 +2396,59 @@ func replicatedLicense(ctx context.Context, client *kubernetes.Clientset, namesp
 			continue
 		}
 
-		// Extract the config.yaml field from the secret data
-		configYAMLBase64, exists := secret.Data["config.yaml"]
-		if !exists {
+		var config struct {
+			License string `yaml:"license"`
+		}
+		if err := yaml.Unmarshal(secret.Data["config.yaml"], &config); err != nil || config.License == "" {
 			continue
 		}
 
-		configYAMLBytes := configYAMLBase64
-
-		// Parse the YAML to extract the license field
-		var config ConfigYAML
-		if err := yaml.Unmarshal(configYAMLBytes, &config); err != nil {
-			// Malformed config in this namespace; try the next namespace
+		license := bundleLicenseMetadata([]byte(config.License))
+		if license.LicenseID == "" || license.AppSlug == "" {
 			continue
 		}
-
-		// Parse the license field (which is a YAML string) to extract licenseID and appSlug
-		var license License
-		if err := yaml.Unmarshal([]byte(config.License), &license); err != nil {
-			// Malformed license in this namespace; try the next namespace
-			continue
+		if selector.Matches(license.LicenseID, license.AppSlug) {
+			return license
 		}
 
-		// Return both licenseID and appSlug as JSON
-		licenseData := map[string]string{
-			"licenseID": license.Spec.LicenseID,
-			"appSlug":   license.Spec.AppSlug,
+		// Keep the first of each fallback while looking for a better match.
+		if first.LicenseID == "" {
+			first = license
 		}
-		licenseJSON, err := json.Marshal(licenseData)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal license data: %w", err)
+		if slugMatch.LicenseID == "" && license.AppSlug == selector.AppSlug {
+			slugMatch = license
 		}
-
-		return licenseJSON, nil
 	}
 
-	// No replicated secret with a parsable license found in any namespace
-	return nil, fmt.Errorf("replicated secret with parsable license not found in any namespace")
+	if slugMatch.LicenseID != "" {
+		return slugMatch
+	}
+	return first
+}
+
+func bundleLicenseMetadata(raw []byte) clusterresources.License {
+	// Any namespace can contain a Secret named replicated. Only a signed
+	// license may choose where the bundle goes. The v1beta1 verifier uses
+	// MD5, which panics under strict FIPS enforcement.
+	if signed, err := licensewrapper.LoadLicenseFromBytes(raw); err == nil && !(signed.IsV1() && fips140.Enforced()) {
+		err = signed.VerifySignature()
+		// As in the SDK, a data mismatch means the signature is valid and
+		// the wrapper has replaced the outer YAML with the signed fields.
+		if err == nil || licensewrappertypes.IsLicenseDataValidationError(err) {
+			return clusterresources.License{
+				LicenseID: signed.GetLicenseID(),
+				AppSlug:   signed.GetAppSlug(),
+				Endpoint:  signed.GetEndpoint(),
+			}
+		}
+	}
+
+	// Keep legacy ID/slug detection without accepting an unverified endpoint.
+	var legacy struct {
+		Spec clusterresources.License `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &legacy); err != nil {
+		return clusterresources.License{}
+	}
+	return legacy.Spec
 }

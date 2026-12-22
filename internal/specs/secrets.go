@@ -19,7 +19,12 @@ func LoadFromSecret(ctx context.Context, client kubernetes.Interface, ns string,
 }
 
 func LoadFromSecretMatchingLabel(ctx context.Context, client kubernetes.Interface, label string, ns string, key string) ([]string, error) {
-	var secretsMatchingKey []string
+	specs, err := discoverSecrets(ctx, client, label, ns, key)
+	return specs.documents(), err
+}
+
+func discoverSecrets(ctx context.Context, client kubernetes.Interface, label string, ns string, key string) (clusterSpecs, error) {
+	var secretsMatchingKey clusterSpecs
 
 	secrets, err := client.CoreV1().Secrets(ns).List(ctx, metav1.ListOptions{LabelSelector: label})
 	if err != nil {
@@ -35,7 +40,10 @@ func LoadFromSecretMatchingLabel(ctx context.Context, client kubernetes.Interfac
 		klog.V(1).InfoS("Loaded spec from secret", "name", secret.Name,
 			"namespace", secret.Namespace, "data key", key, "label selector", label,
 		)
-		secretsMatchingKey = append(secretsMatchingKey, string(spec))
+		secretsMatchingKey = append(secretsMatchingKey, clusterSpec{
+			source: "secret/" + secret.Namespace + "/" + secret.Name + "/" + key,
+			raw:    string(spec),
+		})
 	}
 
 	return secretsMatchingKey, nil

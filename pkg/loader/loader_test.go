@@ -8,8 +8,43 @@ import (
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+func TestRedactorValidationWithExclusions(t *testing.T) {
+	const header = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\n"
+	const exclusion = header + "spec: {builtinRedactors: {excludeFiles: ['*.log']}}"
+	const headerless = "spec: {redactors: [{removals: {values: [clientID]}}]}"
+	for _, invalid := range []string{
+		header + "spec: {builtinRedactors: {excludeFiles: '*.log'}}",
+		"spec:\n  redactors: [clientID",
+	} {
+		_, err := LoadRedactors(exclusion, invalid)
+		require.ErrorIs(t, err, ErrInvalidRedactor)
+		require.NotContains(t, err.Error(), "clientID")
+	}
+	exclusions, err := LoadRedactors(exclusion)
+	require.NoError(t, err)
+	for _, doc := range []string{
+		headerless,
+		"apiVersion: troubleshoot.sh/v1beta2\nspec: {redactors: []}",
+		"apiVersion: v1\nkind: ConfigMap\ndata:\n  redactor-spec: |\n    " + headerless,
+		header + "spec:\n  redactors: [{removals: {value: [clientID]}}]",
+		header + "spec:\n  redactors: [{removals: {Values: [clientID]}}]",
+		"apiVersion: troubleshoot.sh/v1beta3\nkind: Redactor\nspec:\n  redactors: [{removals: {values: [clientID]}}]\n  redactors: []",
+		`{"apiVersion":"troubleshoot.sh/v1beta2","kind":"Redactor","spec":{"redactors":[{"removals":{"values":["clientID"]}}],"redactors":[]}}`,
+	} {
+		kinds, err := LoadRedactors(doc)
+		require.NoError(t, err)
+		_, err = kinds.MergedRedactor()
+		require.NoError(t, err)
+		kinds.Add(exclusions)
+		_, err = kinds.MergedRedactor()
+		require.ErrorIs(t, err, ErrInvalidRedactor)
+		require.NotContains(t, err.Error(), "clientID")
+	}
+}
 
 func TestLoadingHelmTemplate_Succeeds(t *testing.T) {
 	s := testutils.GetTestFixture(t, "yamldocs/helm-template.yaml")
@@ -633,4 +668,60 @@ func TestLoadingEmptySpec(t *testing.T) {
 			},
 		},
 	}, kinds)
+}
+
+func TestClusterResourceScope(t *testing.T) {
+	const spec = `apiVersion: troubleshoot.sh/v1beta3
+kind: SupportBundle
+spec:
+  analyzers:
+    - clusterResource: {kind: Node}
+    - clusterResource: {kind: Node, clusterScoped: false}
+    - clusterResource: {kind: Node, clusterScoped: null}
+    - clusterResource: {kind: Role}
+    - clusterResource: {kind: Role, clusterScoped: true}
+`
+	check := func(analyzers []*troubleshootv1beta2.Analyze) {
+		t.Helper()
+		require.Len(t, analyzers, 5)
+		for i, want := range []bool{true, false, true, false, true} {
+			require.NotNil(t, analyzers[i].ClusterResource)
+			require.Equal(t, want, analyzers[i].ClusterResource.ClusterScoped, "analyzer %d", i)
+		}
+	}
+
+	// Check the native YAML decoder, then the v1beta3 loader and a v1beta2 round trip.
+	var direct troubleshootv1beta2.SupportBundle
+	require.NoError(t, yaml.Unmarshal([]byte(spec), &direct))
+	check(direct.Spec.Analyzers)
+
+	kinds, err := LoadSpecs(t.Context(), LoadOptions{RawSpec: spec, Strict: true})
+	require.NoError(t, err)
+	require.Len(t, kinds.SupportBundlesV1Beta2, 1)
+	check(kinds.SupportBundlesV1Beta2[0].Spec.Analyzers)
+
+	encoded, err := kinds.ToYaml()
+	require.NoError(t, err)
+	reloaded, err := LoadSpecs(t.Context(), LoadOptions{RawSpec: encoded, Strict: true})
+	require.NoError(t, err)
+	require.Len(t, reloaded.SupportBundlesV1Beta2, 1)
+	check(reloaded.SupportBundlesV1Beta2[0].Spec.Analyzers)
+}
+
+func TestClusterResourceScopeBeforeFiltering(t *testing.T) {
+	const spec = `apiVersion: troubleshoot.sh/v1beta2
+kind: Preflight
+spec:
+  analyzers:
+    - null
+    - clusterResource: {kind: Node, clusterScoped: false}
+    - clusterResource: {kind: Node}
+`
+	kinds, err := LoadSpecs(t.Context(), LoadOptions{RawSpec: spec, Strict: true, PreflightsOnly: true})
+	require.NoError(t, err)
+	require.Len(t, kinds.PreflightDocuments, 1)
+	analyzers := kinds.PreflightDocuments[0].V1Beta2.Spec.Analyzers
+	require.Len(t, analyzers, 2)
+	require.False(t, analyzers[0].ClusterResource.ClusterScoped)
+	require.True(t, analyzers[1].ClusterResource.ClusterScoped)
 }

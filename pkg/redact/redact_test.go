@@ -1731,6 +1731,14 @@ func Test_Redactors(t *testing.T) {
 
 		nextReader := io.Reader(strings.NewReader(original))
 		for _, r := range redactors {
+			// Use the individual regexes without the fast punctuation check as
+			// a reference for the combined reader below.
+			switch rule := r.(type) {
+			case *SingleLineRedactor:
+				rule.matcher.requiredByte = 0
+			case *MultiLineRedactor:
+				rule.selector.requiredByte = 0
+			}
 			nextReader = r.Redact(nextReader, "")
 		}
 
@@ -1743,6 +1751,13 @@ func Test_Redactors(t *testing.T) {
 		ResetRedactionList()
 		req.Len(actualRedactions.ByFile["testpath"], wantRedactionsLen)
 		req.Len(actualRedactions.ByRedactor, wantRedactionsCount)
+
+		combined, err := Redact(strings.NewReader(original), "testpath", nil)
+		req.NoError(err)
+		got, err := io.ReadAll(combined)
+		req.NoError(err)
+		req.Equal(redacted, got)
+		req.Equal(actualRedactions, GetRedactionList())
 		ResetRedactionList()
 	})
 }

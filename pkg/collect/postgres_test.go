@@ -138,3 +138,19 @@ func TestCollectPostgres_createConnectConfigTLS(t *testing.T) {
 	assert.NotNil(t, connCfg.TLSConfig.RootCAs)
 	assert.False(t, connCfg.TLSConfig.InsecureSkipVerify)
 }
+
+func TestCollectPostgresMalformedURIDoesNotDiscloseCredential(t *testing.T) {
+	const sentinel = "fixture-credential-must-not-appear"
+	c := &CollectPostgres{
+		Context: context.Background(),
+		Collector: &v1beta2.Database{
+			URI: "postgresql://user:" + sentinel + "@[invalid",
+		},
+	}
+
+	result, err := c.Collect(nil)
+	require.NoError(t, err)
+	output := string(result["postgres/postgres.json"])
+	require.Contains(t, output, "invalid postgres connection URI or configuration")
+	require.NotContains(t, output, sentinel)
+}

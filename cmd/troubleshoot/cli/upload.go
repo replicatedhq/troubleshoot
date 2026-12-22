@@ -9,14 +9,24 @@ import (
 	"github.com/spf13/viper"
 )
 
+const (
+	uploadDestinationHelp = "the verified license domain or replicated.app"
+	uploadDomainHelp      = "override the upload host (defaults to " + uploadDestinationHelp + ")"
+)
+
 func UploadCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "upload [bundle-file]",
 		Args:  cobra.ExactArgs(1),
-		Short: "Upload a support bundle to replicated.app",
-		Long: `Upload a support bundle to replicated.app for analysis and troubleshooting.
+		Short: "Upload a support bundle to " + uploadDestinationHelp,
+		Long: `Upload a support bundle for analysis and troubleshooting.
 
 This command automatically extracts the license ID and app slug from the bundle if not provided.
+By default, it uses the verified license domain. If the bundle has no license
+endpoint or you specify a different license ID, it uses replicated.app.
+
+For a custom domain, use the account that collected the bundle on this machine
+or specify a trusted host with --upload-domain.
 
 Examples:
   # Auto-detect license and app from bundle
@@ -28,8 +38,8 @@ Examples:
   # Specify both license and app
   support-bundle upload bundle.tar.gz --license-id YOUR_LICENSE_ID --app-slug my-app
 
-  # Upload to a custom domain (e.g., development environment)
-  support-bundle upload bundle.tar.gz --upload-domain replicated-app-dev.example.com`,
+  # Override the upload domain
+  support-bundle upload bundle.tar.gz --upload-domain updates.example.com`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			v := viper.GetViper()
 			bundlePath := args[0]
@@ -55,7 +65,7 @@ Examples:
 
 	cmd.Flags().String("license-id", "", "license ID for authentication (auto-detected from bundle if not provided)")
 	cmd.Flags().String("app-slug", "", "application slug (auto-detected from bundle if not provided)")
-	cmd.Flags().String("upload-domain", "", "custom domain for upload (default: replicated.app)")
+	cmd.Flags().String("upload-domain", "", uploadDomainHelp)
 
 	return cmd
 }

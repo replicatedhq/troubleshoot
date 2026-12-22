@@ -1,7 +1,6 @@
 package redact
 
 import (
-	"bufio"
 	"bytes"
 	"io"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 )
 
 type YamlRedactor struct {
+	report     *report
 	maskPath   []string
 	foundMatch bool
 	filePath   string
@@ -22,7 +22,7 @@ type YamlRedactor struct {
 
 func NewYamlRedactor(yamlPath, filePath, name string) *YamlRedactor {
 	pathComponents := strings.Split(yamlPath, ".")
-	return &YamlRedactor{maskPath: pathComponents, filePath: filePath, redactName: name}
+	return &YamlRedactor{maskPath: pathComponents, filePath: filePath, redactName: name, report: allRedactions}
 }
 
 func (r *YamlRedactor) Redact(input io.Reader, path string) io.Reader {
@@ -36,55 +36,59 @@ func (r *YamlRedactor) Redact(input io.Reader, path string) io.Reader {
 			return input
 		}
 	}
-	reader, writer := io.Pipe()
-	go func() {
-		var err error
-		defer func() {
-			if err == io.EOF {
-				writer.Close()
-			} else {
-				writer.CloseWithError(err)
-			}
-		}()
-		reader := bufio.NewReader(input)
+	// Use the concrete path for tokenization, independently of the glob.
+	rule := *r
+	rule.filePath = path
+	return &yamlReader{input: input, rule: rule, path: path}
+}
 
-		var doc []byte
-		doc, err = io.ReadAll(reader)
-		var yamlInterface interface{}
-		err = yaml.Unmarshal(doc, &yamlInterface)
-		if err != nil {
-			buf := bytes.NewBuffer(doc)
-			buf.WriteTo(writer)
-			err = nil // this is not a fatal error
-			return
-		}
+// YAML needs a whole document. Load it only on the first read so that a
+// failed destination cannot leave a producer blocked on an unread pipe.
+type yamlReader struct {
+	input  io.Reader
+	rule   YamlRedactor
+	path   string
+	output *bytes.Reader
+	err    error
+}
 
-		newYaml := r.redactYaml(yamlInterface, r.maskPath)
-		if !r.foundMatch {
-			// no match found, so make no changes
-			buf := bytes.NewBuffer(doc)
-			buf.WriteTo(writer)
-			return
-		}
+func (r *yamlReader) Read(p []byte) (int, error) {
+	if r.output == nil && r.err == nil {
+		r.output, r.err = r.load()
+		r.input = nil
+	}
+	if r.err != nil {
+		return 0, r.err
+	}
+	return r.output.Read(p)
+}
 
-		var newBytes []byte
-		newBytes, err = yaml.Marshal(newYaml)
-		if err != nil {
-			return
-		}
-
-		buf := bytes.NewBuffer(newBytes)
-		buf.WriteTo(writer)
-
-		addRedaction(Redaction{
-			RedactorName:      r.redactName,
-			CharactersRemoved: len(doc) - len(newBytes),
-			Line:              0, // line 0 because we have no way to tell what line was impacted
-			File:              path,
-			IsDefaultRedactor: r.isDefault,
-		})
-	}()
-	return reader
+func (r *yamlReader) load() (*bytes.Reader, error) {
+	doc, err := io.ReadAll(r.input)
+	if err != nil {
+		return nil, err
+	}
+	var value interface{}
+	if err := yaml.Unmarshal(doc, &value); err != nil {
+		// Files selected by a glob need not be YAML.
+		return bytes.NewReader(doc), nil
+	}
+	clean := r.rule.redactYaml(value, r.rule.maskPath)
+	if !r.rule.foundMatch {
+		return bytes.NewReader(doc), nil
+	}
+	out, err := yaml.Marshal(clean)
+	if err != nil {
+		return nil, err
+	}
+	r.rule.report.addRedaction(Redaction{
+		RedactorName:      r.rule.redactName,
+		CharactersRemoved: len(doc) - len(out),
+		Line:              0, // YAML paths do not identify a source line.
+		File:              r.path,
+		IsDefaultRedactor: r.rule.isDefault,
+	})
+	return bytes.NewReader(out), nil
 }
 
 func (r *YamlRedactor) redactYaml(in interface{}, path []string) interface{} {

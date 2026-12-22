@@ -5,12 +5,50 @@ import (
 	"testing"
 
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
+	"github.com/replicatedhq/troubleshoot/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
+
+func TestPreflightDecodeErrors(t *testing.T) {
+	const malformed = `apiVersion: troubleshoot.sh/v1beta3
+kind: Preflight
+spec:
+  collectors:
+    - postgres:
+        uri:
+          valueFrom:
+            secretKeyRef:
+              key: [fixture-password]
+`
+	opts := LoadOptions{RawSpec: malformed, PreflightsOnly: true, Strict: true}
+	_, err := LoadSpecs(context.Background(), opts)
+	var exitErr types.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, constants.EXIT_CODE_SPEC_ISSUES, exitErr.ExitStatus())
+	require.ErrorContains(t, err, "secretKeyRef.key")
+	require.NotContains(t, err.Error(), "fixture-password")
+
+	opts.Strict = false
+	opts.RawSpec = "apiversion: troubleshoot.sh/v1beta3\nkind: Preflight\nspec: {collectors: [fixture-password]}\n"
+	_, err = LoadSpecs(context.Background(), opts)
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, constants.EXIT_CODE_SPEC_ISSUES, exitErr.ExitStatus())
+	require.ErrorContains(t, err, "apiVersion")
+	require.NotContains(t, err.Error(), "fixture-password")
+
+	opts.RawSpec += "---\n" + malformed
+	kinds, err := LoadSpecs(context.Background(), opts)
+	require.NoError(t, err)
+	require.Len(t, kinds.PreflightDocuments, 1)
+	require.Error(t, kinds.PreflightDocuments[0].InvalidURI)
+	require.ErrorContains(t, kinds.SkippedPreflights, "document 1")
+	require.NotContains(t, kinds.SkippedPreflights.Error(), "fixture-password")
+}
 
 func TestLoadSpecs_V1Beta3WithSecretRef(t *testing.T) {
 	// Create test secret

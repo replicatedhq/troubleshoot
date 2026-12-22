@@ -13,6 +13,7 @@ import (
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/replicatedhq/troubleshoot/pkg/httputil"
 	"github.com/replicatedhq/troubleshoot/pkg/loader"
+	"github.com/replicatedhq/troubleshoot/pkg/supportbundle"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -512,6 +513,84 @@ func TestParseMetadataFlag(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, tt.want, got)
 			}
+		})
+	}
+}
+
+func TestDryRunPreservesExclusionOnlySpecs(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	const header = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n  builtinRedactors: {excludeFiles: "
+	bundle := testutils.ServeFromFilePath(t, "apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle\n---\n"+header+"['exports/*.log']}")
+	extra := testutils.ServeFromFilePath(t, header+"['other.log']}")
+	client := testclient.NewSimpleClientset()
+	viper.Set("redactors", []string{extra})
+	sb, rules, err := loadSpecs(t.Context(), []string{bundle}, client)
+	require.NoError(t, err)
+	out, err := dryRunYAML(sb, rules)
+	require.NoError(t, err)
+	viper.Reset()
+	_, got, err := loadSpecs(t.Context(), []string{testutils.ServeFromFilePath(t, out)}, client)
+	require.NoError(t, err)
+	require.NotNil(t, got.Spec.BuiltinRedactors)
+	require.Equal(t, []string{"exports/*.log", "other.log"}, got.Spec.BuiltinRedactors.ExcludeFiles)
+}
+
+func TestLoadLegacyRedactorWithUnrelatedResources(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	const manifest = `apiVersion: troubleshoot.replicated.com/v1beta2
+kind: Redactor
+spec: {extra: ignored, redactors: [{removals: {values: [customer]}}]}
+---
+apiVersion: other.example/v1
+kind: Redactor
+spec: {unrelated: true}
+---
+apiVersion: troubleshoot.sh/v1beta2
+kind: SupportBundle
+spec: {hostCollectors: [{hostOS: {}}]}
+---
+apiVersion: troubleshoot.sh/v1beta3
+kind: Preflight
+spec: {collectors: [{postgres: {uri: {valueFrom: {secretKeyRef: {name: db, key: uri}}}}}]}
+`
+	path := testutils.ServeFromFilePath(t, manifest)
+	_, r, err := loadSpecs(t.Context(), []string{path}, testclient.NewSimpleClientset())
+	require.NoError(t, err)
+	require.Len(t, r.Spec.Redactors, 1)
+	require.Equal(t, []string{"customer"}, r.Spec.Redactors[0].Removals.Values)
+	_, err = supportbundle.GetSupportBundleFromURI(path)
+	require.NoError(t, err)
+	sdk, err := supportbundle.GetRedactorFromURI(path)
+	require.NoError(t, err)
+	require.Equal(t, r.Spec, sdk.Spec)
+}
+
+func TestLoadSpecsRejectsInvalidRedactors(t *testing.T) {
+	const bundle = "apiVersion: troubleshoot.sh/v1beta2\nkind: SupportBundle\n"
+	const header = "apiVersion: troubleshoot.sh/v1beta2\nkind: Redactor\nspec:\n"
+	const exclusion = header + "  builtinRedactors: {excludeFiles: ['*.log']}\n"
+	const invalid = exclusion + "---\n" + header + "  redactors: [{removals: {values: sensitive}}]\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(bundle + "---\n" + invalid))
+	}))
+	defer srv.Close()
+	for _, tc := range []struct{ name, spec, rules string }{
+		{"explicit file", bundle, testutils.ServeFromFilePath(t, invalid)},
+		{"embedded", bundle + "---\n" + invalid, ""},
+		{"explicit URL", bundle, srv.URL},
+		{"upstream", bundle + "spec:\n  uri: " + srv.URL, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			if tc.rules != "" {
+				viper.Set("redactors", []string{tc.rules})
+			}
+			_, _, err := loadSpecs(t.Context(), []string{testutils.ServeFromFilePath(t, tc.spec)}, testclient.NewSimpleClientset())
+			require.ErrorContains(t, err, "Redactor")
+			require.NotContains(t, err.Error(), "sensitive")
 		})
 	}
 }
