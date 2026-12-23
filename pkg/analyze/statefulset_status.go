@@ -58,14 +58,14 @@ func analyzeStatefulsetStatus(analyzer *troubleshootv1beta2.StatefulsetStatus, g
 }
 
 func analyzeOneStatefulsetStatus(analyzer *troubleshootv1beta2.StatefulsetStatus, getFileContents getChildCollectedFileContents) ([]*AnalyzeResult, error) {
-	excludeFiles := []string{}
-	files, err := getFileContents(filepath.Join(constants.CLUSTER_RESOURCES_DIR, constants.CLUSTER_RESOURCES_STATEFULSETS, fmt.Sprintf("%s.json", analyzer.Namespace)), excludeFiles)
+	files, err := getNamespacedFileContents(constants.CLUSTER_RESOURCES_STATEFULSETS, analyzer.Namespace, analyzer.Namespaces, getFileContents)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to read collected statefulsets from namespace")
 	}
 
-	var result *AnalyzeResult
-	for _, collected := range files { // only 1 file here
+	var results []*AnalyzeResult
+	found := false
+	for i, collected := range files {
 		var exists bool = true
 		var readyReplicas int
 
@@ -83,26 +83,43 @@ func analyzeOneStatefulsetStatus(analyzer *troubleshootv1beta2.StatefulsetStatus
 		}
 
 		if statefulset == nil {
+			// report a missing statefulset once, and only if no file has it
+			if found || i < len(files)-1 {
+				continue
+			}
 			exists = false
 			readyReplicas = 0
 		} else {
+			found = true
 			readyReplicas = int(statefulset.Status.ReadyReplicas)
 		}
+
+		var result *AnalyzeResult
 		if len(analyzer.Outcomes) > 0 {
 			result, err = commonStatus(analyzer.Outcomes, analyzer.Name, "kubernetes_statefulset_status", "https://troubleshoot.sh/images/analyzer-icons/statefulset-status.svg?w=23&h=14", readyReplicas, exists, "statefulset")
 			if err != nil {
 				return nil, errors.Wrap(err, "failed to process status")
 			}
-		} else {
+			if exists && (analyzer.Namespace == "" || len(analyzer.Namespaces) > 0) {
+				result.Title = fmt.Sprintf("%s/%s Status", statefulset.Namespace, analyzer.Name)
+			}
+		} else if exists {
 			result = getDefaultStatefulSetResult(statefulset)
+		} else {
+			result = &AnalyzeResult{
+				Title:   fmt.Sprintf("%s Statefulset Status", analyzer.Name),
+				IconKey: "kubernetes_statefulset_status",
+				IconURI: "https://troubleshoot.sh/images/analyzer-icons/statefulset-status.svg?w=23&h=14",
+				IsFail:  true,
+				Message: fmt.Sprintf("The statefulset %q was not found", analyzer.Name),
+			}
+		}
+		if result != nil {
+			results = append(results, result)
 		}
 	}
 
-	if result == nil {
-		return nil, nil
-	}
-
-	return []*AnalyzeResult{result}, nil
+	return results, nil
 }
 
 func analyzeAllStatefulsetStatuses(analyzer *troubleshootv1beta2.StatefulsetStatus, getFileContents getChildCollectedFileContents) ([]*AnalyzeResult, error) {
