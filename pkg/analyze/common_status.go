@@ -2,12 +2,42 @@ package analyzer
 
 import (
 	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/pkg/errors"
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
+	"github.com/replicatedhq/troubleshoot/pkg/constants"
 )
+
+// getNamespacedFileContents returns the collected files of a cluster resource, ordered by file name.
+// Every namespace is searched when neither namespace nor namespaces is set.
+func getNamespacedFileContents(resource string, namespace string, namespaces []string, getFileContents getChildCollectedFileContents) ([][]byte, error) {
+	if namespace != "" {
+		namespaces = append([]string{namespace}, namespaces...)
+	}
+	if len(namespaces) == 0 {
+		namespaces = []string{"*"}
+	}
+
+	collected := map[string][]byte{}
+	for _, ns := range namespaces {
+		files, err := getFileContents(filepath.Join(constants.CLUSTER_RESOURCES_DIR, resource, fmt.Sprintf("%s.json", ns)), []string{})
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(collected, files)
+	}
+
+	contents := [][]byte{}
+	for _, name := range slices.Sorted(maps.Keys(collected)) {
+		contents = append(contents, collected[name])
+	}
+	return contents, nil
+}
 
 func commonStatus(outcomes []*troubleshootv1beta2.Outcome, name string, iconKey string, iconURI string, readyReplicas int, exists bool, resourceType string) (*AnalyzeResult, error) {
 	result := &AnalyzeResult{

@@ -58,14 +58,13 @@ func analyzeDeploymentStatus(analyzer *troubleshootv1beta2.DeploymentStatus, get
 }
 
 func analyzeOneDeploymentStatus(analyzer *troubleshootv1beta2.DeploymentStatus, getFileContents getChildCollectedFileContents) ([]*AnalyzeResult, error) {
-	excludeFiles := []string{}
-	files, err := getFileContents(filepath.Join(constants.CLUSTER_RESOURCES_DIR, constants.CLUSTER_RESOURCES_DEPLOYMENTS, fmt.Sprintf("%s.json", analyzer.Namespace)), excludeFiles)
+	files, err := getNamespacedFileContents(constants.CLUSTER_RESOURCES_DEPLOYMENTS, analyzer.Namespace, analyzer.Namespaces, getFileContents)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to read collected deployments from namespace")
 	}
 
-	var result *AnalyzeResult
-	for _, collected := range files { // only 1 file here
+	var results []*AnalyzeResult
+	for i, collected := range files {
 		var exists bool = true
 		var readyReplicas int
 
@@ -74,31 +73,37 @@ func analyzeOneDeploymentStatus(analyzer *troubleshootv1beta2.DeploymentStatus, 
 			return nil, errors.Wrap(err, "failed to unmarshal deployment list")
 		}
 
+		var namespace string
 		var status *appsv1.DeploymentStatus
 		for _, deployment := range deployments.Items {
 			if deployment.Name == analyzer.Name {
+				namespace = deployment.Namespace
 				status = deployment.Status.DeepCopy()
 			}
 		}
 
 		if status == nil {
+			// report a missing deployment once, and only if no file has it
+			if len(results) > 0 || i < len(files)-1 {
+				continue
+			}
 			exists = false
 			readyReplicas = 0
 		} else {
 			readyReplicas = int(status.ReadyReplicas)
 		}
 
-		result, err = commonStatus(analyzer.Outcomes, analyzer.Name, "kubernetes_deployment_status", "https://troubleshoot.sh/images/analyzer-icons/deployment-status.svg?w=17&h=17", readyReplicas, exists, "deployment")
+		result, err := commonStatus(analyzer.Outcomes, analyzer.Name, "kubernetes_deployment_status", "https://troubleshoot.sh/images/analyzer-icons/deployment-status.svg?w=17&h=17", readyReplicas, exists, "deployment")
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to process status")
 		}
+		if exists && (analyzer.Namespace == "" || len(analyzer.Namespaces) > 0) {
+			result.Title = fmt.Sprintf("%s/%s Status", namespace, analyzer.Name)
+		}
+		results = append(results, result)
 	}
 
-	if result == nil {
-		return nil, nil
-	}
-
-	return []*AnalyzeResult{result}, nil
+	return results, nil
 }
 
 func analyzeAllDeploymentStatuses(analyzer *troubleshootv1beta2.DeploymentStatus, getFileContents getChildCollectedFileContents) ([]*AnalyzeResult, error) {
