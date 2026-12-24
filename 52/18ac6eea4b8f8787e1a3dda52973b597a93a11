@@ -1,0 +1,19 @@
+.github/workflows/release.yaml
+  s_afc6fd27d4979c::t_e5a9993b4a0cf9 91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5218ac6eea4b8f8787e1a3dda52973b597a93a11",
+  "prompts": {},
+  "sessions": {
+    "s_afc6fd27d4979c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a921-ae28-7621-8bb3-7c73623f81ae",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
