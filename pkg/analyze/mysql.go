@@ -85,7 +85,7 @@ func (a *AnalyzeMysql) analyzeMysql(analyzer *troubleshootv1beta2.DatabaseAnalyz
 				return result, nil
 			}
 		} else if outcome.Warn != nil {
-			if outcome.Pass.When == "" {
+			if outcome.Warn.When == "" {
 				result.IsWarn = true
 				result.Message = outcome.Warn.Message
 				result.URI = outcome.Warn.URI
