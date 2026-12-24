@@ -220,22 +220,31 @@ func getTLSParamsFromSecret(ctx context.Context, client kubernetes.Interface, se
 		return "", "", "", errors.Wrap(err, "failed to get secret")
 	}
 
-	if val, ok := secret.Data["cacert"]; ok {
-		caCert = string(val)
-	} else {
-		return "", "", "", fmt.Errorf("failed to find 'cacert' key for CA cert data in secret")
+	caData, hasCACertKey := secret.Data["cacert"]
+	foundCACert := hasCACertKey
+	if !foundCACert {
+		// kubernetes.io/tls secrets usually hold the CA in ca.crt
+		caData, foundCACert = secret.Data["ca.crt"]
 	}
+	if !foundCACert {
+		return "", "", "", fmt.Errorf("failed to find 'cacert' or 'ca.crt' key for CA cert data in secret")
+	}
+	caCert = string(caData)
 
-	var foundClientCert, foundClientKey bool
-	if val, ok := secret.Data["clientCert"]; ok {
-		clientCert = string(val)
-		foundClientCert = true
+	clientCertData, foundClientCert := secret.Data["clientCert"]
+	clientKeyData, foundClientKey := secret.Data["clientKey"]
+	if !hasCACertKey && !foundClientCert && !foundClientKey {
+		// kubernetes.io/tls secrets name the client pair tls.crt and tls.key.
+		// A secret with a cacert key is left as before, without them.
+		// Both are needed, so that a secret with only one of them still works with the CA alone.
+		tlsCertData, foundTLSCert := secret.Data[corev1.TLSCertKey]
+		tlsKeyData, foundTLSKey := secret.Data[corev1.TLSPrivateKeyKey]
+		if foundTLSCert && foundTLSKey {
+			clientCertData, foundClientCert = tlsCertData, true
+			clientKeyData, foundClientKey = tlsKeyData, true
+		}
 	}
-
-	if val, ok := secret.Data["clientKey"]; ok {
-		clientKey = string(val)
-		foundClientKey = true
-	}
+	clientCert, clientKey = string(clientCertData), string(clientKeyData)
 
 	if !foundClientCert && !foundClientKey {
 		// Cert only configuration

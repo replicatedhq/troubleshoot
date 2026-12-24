@@ -146,6 +146,62 @@ func Test_createTLSConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "kubernetes.io/tls secret keys create config successfully",
+			tlsParams: v1beta2.TLSParams{
+				Secret: createTLSSecret(t, k8sClient, map[string]string{
+					"ca.crt":  testutils.GetTestFixture(t, "db/ca.pem"),
+					"tls.crt": testutils.GetTestFixture(t, "db/client.pem"),
+					"tls.key": testutils.GetTestFixture(t, "db/client-key.pem"),
+				}),
+			},
+		},
+		{
+			name: "secret with a cacert key does not use tls.crt and tls.key",
+			tlsParams: v1beta2.TLSParams{
+				Secret: createTLSSecret(t, k8sClient, map[string]string{
+					"cacert":  testutils.GetTestFixture(t, "db/ca.pem"),
+					"tls.crt": testutils.GetTestFixture(t, "db/client.pem"),
+					"tls.key": testutils.GetTestFixture(t, "db/client-key.pem"),
+				}),
+			},
+			caCertOnly: true,
+		},
+		{
+			name: "cacert, clientCert and clientKey take precedence over ca.crt, tls.crt and tls.key",
+			tlsParams: v1beta2.TLSParams{
+				Secret: createTLSSecret(t, k8sClient, map[string]string{
+					"cacert":     testutils.GetTestFixture(t, "db/ca.pem"),
+					"clientCert": testutils.GetTestFixture(t, "db/client.pem"),
+					"clientKey":  testutils.GetTestFixture(t, "db/client-key.pem"),
+					"ca.crt":     "not a certificate",
+					"tls.crt":    "not a certificate",
+					"tls.key":    "not a key",
+				}),
+			},
+		},
+		{
+			name: "tls.crt without tls.key in secret is ignored",
+			tlsParams: v1beta2.TLSParams{
+				Secret: createTLSSecret(t, k8sClient, map[string]string{
+					"ca.crt":  testutils.GetTestFixture(t, "db/ca.pem"),
+					"tls.crt": testutils.GetTestFixture(t, "db/client.pem"),
+				}),
+			},
+			caCertOnly: true,
+		},
+		{
+			name: "clientCert in secret is not paired with tls.key",
+			tlsParams: v1beta2.TLSParams{
+				Secret: createTLSSecret(t, k8sClient, map[string]string{
+					"ca.crt":     testutils.GetTestFixture(t, "db/ca.pem"),
+					"clientCert": testutils.GetTestFixture(t, "db/client.pem"),
+					"tls.crt":    testutils.GetTestFixture(t, "db/client.pem"),
+					"tls.key":    testutils.GetTestFixture(t, "db/client-key.pem"),
+				}),
+			},
+			hasError: true,
+		},
+		{
 			name: "tls params with skip verify creates config successfully",
 			tlsParams: v1beta2.TLSParams{
 				SkipVerify: true,
