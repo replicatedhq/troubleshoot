@@ -33,9 +33,12 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	policyv1beta1 "k8s.io/api/policy/v1beta1"
 	storagev1 "k8s.io/api/storage/v1"
+	apiextensionsv1beta1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
 	apixfake "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/fake"
+	kuberneteserrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	testdynamicclient "k8s.io/client-go/dynamic/fake"
@@ -733,6 +736,99 @@ func TestCollectClusterResources_CustomResource(t *testing.T) {
 	assert.Empty(t, errs)
 	require.Equal(t, 1, len(res))
 	assert.Equal(t, fromJSON(t, res["supportbundles.troubleshoot.sh/default.json"]), sbObject)
+}
+
+func TestCollectClusterResources_CustomResource_NamespaceRoleFallback(t *testing.T) {
+	ctx := context.Background()
+
+	dat, err := os.ReadFile("../../config/crds/troubleshoot.sh_supportbundles.yaml")
+	require.NoError(t, err)
+
+	obj, _, err := scheme.Codecs.UniversalDeserializer().Decode(dat, nil, nil)
+	require.NoError(t, err)
+
+	v1beta1CRD := &apiextensionsv1beta1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "supportbundles.troubleshoot.sh",
+		},
+		Spec: apiextensionsv1beta1.CustomResourceDefinitionSpec{
+			Group:   "troubleshoot.sh",
+			Version: "v1beta2",
+			Scope:   apiextensionsv1beta1.NamespaceScoped,
+			Names: apiextensionsv1beta1.CustomResourceDefinitionNames{
+				Plural: "supportbundles",
+			},
+		},
+	}
+
+	apixClient := apixfake.NewSimpleClientset(obj, v1beta1CRD)
+
+	allowedSB := troubleshootv1beta2.SupportBundle{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "allowed-sb",
+			Namespace: "allowed-ns",
+		},
+		TypeMeta: metav1.TypeMeta{
+			Kind:       "SupportBundle",
+			APIVersion: "troubleshoot.sh/v1beta2",
+		},
+	}
+	otherSB := troubleshootv1beta2.SupportBundle{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "other-sb",
+			Namespace: "unrequested-ns",
+		},
+		TypeMeta: metav1.TypeMeta{
+			Kind:       "SupportBundle",
+			APIVersion: "troubleshoot.sh/v1beta2",
+		},
+	}
+
+	newLeastPrivilegeClient := func() *testdynamicclient.FakeDynamicClient {
+		dyn := testdynamicclient.NewSimpleDynamicClient(scheme.Scheme, &allowedSB, &otherSB)
+		dyn.PrependReactor("list", "supportbundles", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			ns := action.GetNamespace()
+			if ns == "" || ns == "denied-ns" {
+				return true, nil, kuberneteserrors.NewForbidden(
+					schema.GroupResource{Group: "troubleshoot.sh", Resource: "supportbundles"},
+					"",
+					fmt.Errorf("cannot list supportbundles in namespace %q", ns),
+				)
+			}
+			return false, nil, nil
+		})
+		return dyn
+	}
+
+	t.Run("crsV1 falls back to per-namespace lists on cluster Forbidden", func(t *testing.T) {
+		dyn := newLeastPrivilegeClient()
+		res, errs := crsV1(ctx, dyn, apixClient.ApiextensionsV1(), []string{"allowed-ns", "denied-ns"})
+
+		require.Contains(t, res, "supportbundles.troubleshoot.sh/allowed-ns.json")
+		assert.NotContains(t, res, "supportbundles.troubleshoot.sh/unrequested-ns.json")
+		assert.Equal(t, allowedSB, fromJSON(t, res["supportbundles.troubleshoot.sh/allowed-ns.json"]))
+		require.Len(t, errs, 1)
+		assert.Contains(t, errs["supportbundles.troubleshoot.sh/denied-ns"], "forbidden")
+	})
+
+	t.Run("crsV1beta falls back to per-namespace lists on cluster Forbidden", func(t *testing.T) {
+		dyn := newLeastPrivilegeClient()
+		res, errs := crsV1beta(ctx, dyn, apixClient.ApiextensionsV1beta1(), []string{"allowed-ns", "denied-ns"})
+
+		require.Contains(t, res, "supportbundles.troubleshoot.sh/allowed-ns.json")
+		assert.Equal(t, allowedSB, fromJSON(t, res["supportbundles.troubleshoot.sh/allowed-ns.json"]))
+		require.Len(t, errs, 1)
+		assert.Contains(t, errs["supportbundles.troubleshoot.sh/denied-ns"], "forbidden")
+	})
+
+	t.Run("crsV1 records CRD-level error when no namespaces are resolved", func(t *testing.T) {
+		dyn := newLeastPrivilegeClient()
+		res, errs := crsV1(ctx, dyn, apixClient.ApiextensionsV1(), nil)
+
+		assert.Empty(t, res)
+		require.Len(t, errs, 1)
+		assert.Contains(t, errs["supportbundles.troubleshoot.sh"], "forbidden")
+	})
 }
 
 func fromJSON(t *testing.T, dat []byte) troubleshootv1beta2.SupportBundle {
