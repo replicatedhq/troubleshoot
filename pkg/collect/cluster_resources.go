@@ -26,6 +26,7 @@ import (
 	apiextensionsv1beta1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
 	apiextensionsv1clientset "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/typed/apiextensions/v1"
 	apiextensionsv1beta1clientset "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/typed/apiextensions/v1beta1"
+	kuberneteserrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -1425,9 +1426,14 @@ func crsV1(
 		}
 		isNamespacedResource := crd.Spec.Scope == apiextensionsv1.NamespaceScoped
 
-		// Fetch all resources of given type
+		// Fetch all resources of given type; if cluster-wide list is Forbidden on a
+		// namespaced CRD and target namespaces are resolved, fall back to per-namespace lists.
 		customResourceList, err := client.Resource(gvr).List(ctx, metav1.ListOptions{})
 		if err != nil {
+			if isNamespacedResource && len(namespaces) > 0 && kuberneteserrors.IsForbidden(err) {
+				collectNamespacedCustomResources(ctx, client, gvr, crd.Name, namespaces, customResources, errorList)
+				continue
+			}
 			errorList[crd.Name] = err.Error()
 			continue
 		}
@@ -1532,9 +1538,14 @@ func crsV1beta(
 
 		isNamespacedResource := crd.Spec.Scope == apiextensionsv1beta1.NamespaceScoped
 
-		// Fetch all resources of given type
+		// Fetch all resources of given type; if cluster-wide list is Forbidden on a
+		// namespaced CRD and target namespaces are resolved, fall back to per-namespace lists.
 		customResourceList, err := client.Resource(gvr).List(ctx, metav1.ListOptions{})
 		if err != nil {
+			if isNamespacedResource && len(namespaces) > 0 && kuberneteserrors.IsForbidden(err) {
+				collectNamespacedCustomResources(ctx, client, gvr, crd.Name, namespaces, customResources, errorList)
+				continue
+			}
 			errorList[crd.Name] = err.Error()
 			continue
 		}
@@ -1593,6 +1604,35 @@ func crsV1beta(
 	}
 
 	return customResources, errorList
+}
+
+func collectNamespacedCustomResources(
+	ctx context.Context,
+	client dynamic.Interface,
+	gvr schema.GroupVersionResource,
+	crdName string,
+	namespaces []string,
+	customResources map[string][]byte,
+	errorList map[string]string,
+) {
+	for _, ns := range namespaces {
+		namespacedName := fmt.Sprintf("%s/%s", crdName, ns)
+		nsList, err := client.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			errorList[namespacedName] = err.Error()
+			continue
+		}
+		if len(nsList.Items) == 0 {
+			continue
+		}
+		objects := make([]map[string]interface{}, 0, len(nsList.Items))
+		for _, item := range nsList.Items {
+			objects = append(objects, item.Object)
+		}
+		if err := storeCustomResource(namespacedName, objects, customResources); err != nil {
+			errorList[namespacedName] = err.Error()
+		}
+	}
 }
 
 func imagePullSecrets(ctx context.Context, client kubernetes.Interface, namespaces []string) (map[string][]byte, map[string]string) {
