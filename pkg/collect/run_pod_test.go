@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	troubleshootv1beta2 "github.com/replicatedhq/troubleshoot/pkg/apis/troubleshoot/v1beta2"
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestCreatePodStruct(t *testing.T) {
@@ -335,4 +337,186 @@ func TestSavePodDetails_StripsPodSpec(t *testing.T) {
 	assert.Empty(t, savedPod.Spec.Containers)
 	assert.Empty(t, savedPod.Spec.Volumes)
 	assert.Empty(t, savedPod.Spec.ImagePullSecrets)
+}
+
+func TestWaitForContainerTermination(t *testing.T) {
+	tests := []struct {
+		name           string
+		terminateAfter int
+		exitCode       int32
+	}{
+		{
+			name:           "already terminated",
+			terminateAfter: 1,
+			exitCode:       0,
+		},
+		{
+			name:           "running then terminated",
+			terminateAfter: 3,
+			exitCode:       0,
+		},
+		{
+			name:           "terminated with non-zero exit code",
+			terminateAfter: 2,
+			exitCode:       1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-pod",
+					Namespace: "default",
+					UID:       "test-uid",
+				},
+				Spec: corev1.PodSpec{
+					RestartPolicy: corev1.RestartPolicyNever,
+					Containers: []corev1.Container{
+						{Name: "collector"},
+					},
+				},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodRunning,
+					ContainerStatuses: []corev1.ContainerStatus{
+						{
+							Name: "collector",
+							State: corev1.ContainerState{
+								Running: &corev1.ContainerStateRunning{},
+							},
+						},
+					},
+				},
+			}
+
+			client := fake.NewSimpleClientset(pod)
+			calls := 0
+
+			client.PrependReactor(
+				"get",
+				"pods",
+				func(action k8stesting.Action) (
+					bool, runtime.Object, error,
+				) {
+					calls++
+					current := pod.DeepCopy()
+
+					if calls >= tt.terminateAfter {
+						current.Status.Phase = corev1.PodSucceeded
+
+						if tt.exitCode != 0 {
+							current.Status.Phase = corev1.PodFailed
+						}
+
+						current.Status.ContainerStatuses[0].State =
+							corev1.ContainerState{
+								Terminated: &corev1.ContainerStateTerminated{
+									ExitCode: tt.exitCode,
+									Message:  `{"result":"completed"}`,
+								},
+							}
+					}
+
+					return true, current, nil
+				},
+			)
+
+			ctx, cancel := context.WithTimeout(
+				context.Background(),
+				3*time.Second,
+			)
+			defer cancel()
+
+			err := waitForContainerTermination(
+				ctx,
+				client,
+				pod,
+				"collector",
+			)
+
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, calls, tt.terminateAfter)
+
+			// Verify that the final status is preserved.
+			collector := &troubleshootv1beta2.RunPod{
+				Name:      "test-collector",
+				Namespace: "default",
+			}
+
+			result, err := savePodDetails(
+				ctx,
+				client,
+				NewResult(),
+				"",
+				pod,
+				collector,
+			)
+
+			require.NoError(t, err)
+
+			var savedPod corev1.Pod
+
+			require.NoError(t, json.Unmarshal(
+				result["test-collector/test-collector.json"],
+				&savedPod,
+			))
+
+			require.Len(t, savedPod.Status.ContainerStatuses, 1)
+
+			terminated := savedPod.Status.
+				ContainerStatuses[0].State.Terminated
+
+			require.NotNil(t, terminated)
+			assert.Equal(t, tt.exitCode, terminated.ExitCode)
+			assert.JSONEq(t, `{"result":"completed"}`, terminated.Message)
+		})
+	}
+}
+
+func TestWaitForContainerTermination_Context(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-pod",
+			Namespace: "default",
+			UID:       "test-uid",
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: "collector",
+					State: corev1.ContainerState{
+						Running: &corev1.ContainerStateRunning{},
+					},
+				},
+			},
+		},
+	}
+
+	client := fake.NewSimpleClientset(pod)
+
+	t.Run("timeout", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(
+			context.Background(),
+			50*time.Millisecond,
+		)
+		defer cancel()
+
+		err := waitForContainerTermination(
+			ctx, client, pod, "collector",
+		)
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		err := waitForContainerTermination(
+			ctx, client, pod, "collector",
+		)
+
+		require.ErrorIs(t, err, context.Canceled)
+	})
 }
