@@ -211,7 +211,52 @@ func runWithoutTimeout(ctx context.Context, bundlePath string, clientConfig *res
 		output[k] = v
 	}
 
+	if runPodCollector.WaitForTermination {
+		err := waitForContainerTermination(
+			ctx,
+			client,
+			pod,
+			pod.Spec.Containers[0].Name,
+		)
+
+		if err != nil {
+			return output, errors.Wrap(
+				err,
+				"failed to wait for container termination",
+			)
+		}
+	}
 	return output, nil
+}
+
+func waitForContainerTermination(ctx context.Context, client kubernetes.Interface, pod *corev1.Pod, containerName string) error {
+	return wait.PollUntilContextTimeout(
+		ctx,
+		200*time.Millisecond,
+		30*time.Second,
+		true,
+		func(ctx context.Context) (bool, error) {
+			current, err := client.CoreV1().
+				Pods(pod.Namespace).
+				Get(ctx, pod.Name, metav1.GetOptions{})
+
+			if err != nil {
+				return false, err
+			}
+
+			if current.UID != pod.UID {
+				return false, fmt.Errorf("pod UID changed")
+			}
+
+			for _, status := range current.Status.ContainerStatuses {
+				if status.Name == containerName {
+					return status.State.Terminated != nil, nil
+				}
+			}
+
+			return false, nil
+		},
+	)
 }
 
 func createSecret(ctx context.Context, client kubernetes.Interface, namespace string, imagePullSecret *troubleshootv1beta2.ImagePullSecrets) (string, error) {

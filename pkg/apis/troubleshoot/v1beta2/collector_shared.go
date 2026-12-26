@@ -115,6 +115,7 @@ type RunPod struct {
 	PodSpec               corev1.PodSpec    `json:"podSpec,omitempty" yaml:"podSpec,omitempty"`
 	Annotations           map[string]string `json:"annotations,omitempty" yaml:"annotations,omitempty"`
 	AllowImagePullRetries bool              `json:"allowImagePullRetries,omitempty" yaml:"allowImagePullRetries,omitempty"`
+	WaitForTermination    bool              `json:"waitForTermination,omitempty" yaml:"waitForTermination,omitempty"`
 }
 
 type RunDaemonSet struct {
