@@ -23,6 +23,7 @@ import (
 
 	kuberneteserrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
 
@@ -230,10 +231,14 @@ func runWithoutTimeout(ctx context.Context, bundlePath string, clientConfig *res
 }
 
 func waitForContainerTermination(ctx context.Context, client kubernetes.Interface, pod *corev1.Pod, containerName string) error {
-	return wait.PollUntilContextTimeout(
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+	return wait.PollUntilContextCancel(
 		ctx,
 		200*time.Millisecond,
-		30*time.Second,
 		true,
 		func(ctx context.Context) (bool, error) {
 			current, err := client.CoreV1().
@@ -241,6 +246,20 @@ func waitForContainerTermination(ctx context.Context, client kubernetes.Interfac
 				Get(ctx, pod.Name, metav1.GetOptions{})
 
 			if err != nil {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				if kuberneteserrors.IsTimeout(err) ||
+					kuberneteserrors.IsServerTimeout(err) ||
+					kuberneteserrors.IsTooManyRequests(err) ||
+					kuberneteserrors.IsServiceUnavailable(err) ||
+					kuberneteserrors.IsInternalError(err) ||
+					utilnet.IsConnectionReset(err) ||
+					utilnet.IsProbableEOF(err) ||
+					utilnet.IsTimeout(err) {
+					klog.V(2).Infof("Retrying pod status after error: %v", err)
+					return false, nil
+				}
 				return false, err
 			}
 

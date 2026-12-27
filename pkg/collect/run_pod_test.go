@@ -3,6 +3,7 @@ package collect
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,9 +11,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	kuberneteserrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -98,6 +101,44 @@ func TestCreatePodStruct(t *testing.T) {
 		if pod.Spec.Containers[i].Image != container.Image {
 			t.Errorf("Expected container image %s, but got %s", container.Image, pod.Spec.Containers[i].Image)
 		}
+	}
+}
+
+func TestWaitForContainerTermination_GetErrors(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "test-pod", Namespace: "default", UID: "test-uid"}}
+	resource := schema.GroupResource{Resource: "pods"}
+	for _, tt := range []struct {
+		name  string
+		err   error
+		retry bool
+	}{
+		{name: "transient server error", err: apierrors.NewInternalError(fmt.Errorf("temporary")), retry: true},
+		{name: "not found", err: apierrors.NewNotFound(resource, pod.Name)},
+		{name: "forbidden", err: apierrors.NewForbidden(resource, pod.Name, fmt.Errorf("denied"))},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(pod)
+			calls := 0
+			client.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				calls++
+				if calls == 1 {
+					return true, nil, tt.err
+				}
+				current := pod.DeepCopy()
+				current.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "collector", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}}}
+				return true, current, nil
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			err := waitForContainerTermination(ctx, client, pod, "collector")
+			if tt.retry {
+				require.NoError(t, err)
+				require.Equal(t, 2, calls)
+			} else {
+				require.ErrorIs(t, err, tt.err)
+				require.Equal(t, 1, calls)
+			}
+		})
 	}
 }
 
