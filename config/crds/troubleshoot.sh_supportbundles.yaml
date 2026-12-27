@@ -19947,6 +19947,8 @@ spec:
                           type: object
                         timeout:
                           type: string
+                        waitForTermination:
+                          type: boolean                        
                       required:
                       - namespace
                       type: object
