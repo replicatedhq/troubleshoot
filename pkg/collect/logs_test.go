@@ -2,6 +2,9 @@ package collect
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	testclient "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 )
 
 func Test_setLogLimits(t *testing.T) {
@@ -181,6 +185,34 @@ func Test_savePodLogs(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// The fake clientset returns the same logs for every request, so this test serves the previous
+// logs from an HTTP server to tell them apart from the current logs.
+func Test_savePodLogsPrevious(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("previous") == "true" {
+			_, _ = io.WriteString(w, "previous logs")
+			return
+		}
+		_, _ = io.WriteString(w, "current logs")
+	}))
+	defer srv.Close()
+
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	require.NoError(t, err)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-pod", Namespace: "my-namespace"},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "nginx"}}},
+	}
+	limits := &troubleshootv1beta2.LogLimits{MaxLines: 500, MaxBytes: 10000000}
+
+	got, err := savePodLogs(context.TODO(), "", client, pod, "all-logs", "nginx", limits, false, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, CollectorResult{
+		"cluster-resources/pods/logs/my-namespace/test-pod/nginx.log":          []byte("current logs"),
+		"cluster-resources/pods/logs/my-namespace/test-pod/nginx-previous.log": []byte("previous logs"),
+	}, got)
 }
 
 func Test_CollectLogs(t *testing.T) {

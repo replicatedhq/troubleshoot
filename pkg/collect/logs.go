@@ -214,7 +214,7 @@ func savePodLogs(
 	if createSymLinks {
 		defer result.SymLinkResult(bundlePath, linkRelPathPrefix+"-previous.log", filePathPrefix+"-previous.log")
 	}
-	defer result.CloseWriter(bundlePath, filePathPrefix+"-previous.log", logWriter)
+	defer result.CloseWriter(bundlePath, filePathPrefix+"-previous.log", prevLogWriter)
 
 	_, err = io.Copy(prevLogWriter, podLogs)
 	if err != nil {
