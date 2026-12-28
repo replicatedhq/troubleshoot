@@ -88,7 +88,7 @@ jobs:
 
   notify:
     if: ${{ !contains(github.ref_name, '-') }}
-    uses: replicatedhq/reusable-workflows/.github/workflows/notify-release.yml@845ee277542d4affd350d0ac3597f1c919e9b146
+    uses: replicatedhq/reusable-workflows/.github/workflows/notify-release.yml@694b1a91a755eba410d90ed3bc48638fed456450
     with:
       tag: ${{ github.ref_name }}
     secrets:
